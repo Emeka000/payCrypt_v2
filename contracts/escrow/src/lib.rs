@@ -2,164 +2,165 @@
 
 //! # Escrow Contract
 //!
-//! A Soroban escrow contract that holds funds between a creator (depositor) and a
-//! beneficiary until the escrow is released, cancelled, or expired.
+//! Holds a creator's (buyer's) funds for a beneficiary (seller) until they are
+//! released, refunded, or paid out by an arbiter. Each contract instance holds
+//! one escrow.
 //!
 //! ## State machine
 //!
 //! ```text
-//!   (none) --create--> Created --release--> Released (terminal)
-//!                           |
-//!                       cancel|--- expire (after deadline)
-//!                           |         |
-//!                        Cancelled  Expired
-//!                            (terminal)  (terminal)
+//!   (none) --create*--> Created --release---------> Released
+//!                          |-----cancel-----------> Cancelled
+//!                          |-----refund_expired---> Expired
+//!                          |
+//!                          '-----raise_dispute----> Disputed
+//!                                                      |
+//!                                                      '--resolve_dispute--> Resolved
+//!                                                             (Released | Refunded)
 //! ```
 //!
-//! - **Created**  — funds held in contract, waiting for release.
-//! - **Released** — funds paid out to beneficiary. Terminal.
-//! - **Cancelled**— funds returned to creator. Terminal.
-//! - **Expired**  — deadline passed; funds returned to creator. Terminal.
+//! `Created` is the funded state: `create*` transfers the funds in the same
+//! invocation, so an escrow never exists unfunded. `Released`, `Cancelled`,
+//! `Expired` and `Resolved` are terminal.
 //!
-//! ## Partial release
+//! ## Deadline
 //!
-//! [`EscrowContract::release`] accepts an explicit `amount` and supports
-//! partial releases. Each successful release transfers `amount` to the
-//! beneficiary and decrements the escrow's remaining balance. The escrow only
-//! transitions to `Released` once the remaining balance reaches zero; until
-//! then it stays `Funded` and further releases are permitted. Release amounts
-//! that are zero or negative fail with [`Error::InvalidAmount`], and amounts
-//! greater than the remaining balance fail with [`Error::AmountExceedsRemaining`].
-//! No state is mutated on a rejected release.
+//! `deadline` is a ledger sequence number. A dispute may be raised strictly
+//! before it; `refund_expired` is available at it and after. The two windows
+//! never overlap.
 //!
 //! ## Disputes
 //!
-//! A funded escrow may be moved into a `Disputed` state by the creator or the
-//! beneficiary. While disputed, `release`, `cancel`, and `expire` are blocked.
-//! The dispute is resolved by the designated arbiter (or, when no arbiter is
-//! set, by the creator) via [`EscrowContract::resolve_dispute`], which either
-//! releases the remaining balance to the beneficiary or refunds it to the
-//! creator. Dispute records are stored under a versioned key so future schema
-//! changes remain upgrade-compatible.
+//! The arbiter is fixed at creation, with the creator's signature, and may not
+//! be either party. It cannot be chosen by whoever raises the dispute: that
+//! party could name themselves and take the funds. An escrow created without an
+//! arbiter cannot be disputed. While `Disputed`, only `resolve_dispute` can move
+//! the funds, including after the deadline.
 //!
 //! ## Authorization
 //!
-//! * `create` - requires `creator` auth.
-//! * `cancel` - requires `creator` auth; only valid in `Created`.
-//! * `fund` - requires `funder` auth.
-//! * `release` - requires `creator` auth; only valid in `Funded`.
-//! * `extend_deadline` - requires `creator` auth; only valid in `Funded`.
-//! * `open_dispute` - requires `creator` or `beneficiary` auth; only valid in `Funded`.
-//! * `resolve_dispute` - requires arbiter (or creator) auth; only valid in `Disputed`.
-//! * `get` - read-only, no auth.
-//!
-//! ## Events
-//!
-//! Every lifecycle event is published with topics `(name, EVENT_VERSION)` and
-//! data `(id, amount)`. Names are `created`, `funded`, `released`, and `refund`
-//! (emitted on cancellation). For `released`, `amount` is the amount released
-//! in that call (not the cumulative total). Consumers should key off
-//! `EVENT_VERSION` to decode payloads. Dispute lifecycle events are
-//! `dispute_opened` and `dispute_resolved`.
+//! * `create*`, `deposit`, `release`, `cancel`, `extend_deadline` - creator.
+//! * `raise_dispute` - creator or beneficiary.
+//! * `resolve_dispute` - the arbiter.
+//! * `refund_expired` - anyone; funds only ever go to the creator.
+//! * `get`, `get_dispute` - read-only.
 
-use soroban_sdk::{contract, contracterror, contractimpl, contracttype, token, Address, Env, String, Symbol};
+use soroban_sdk::{
+    contract, contracterror, contractimpl, contracttype, symbol_short, token, Address, Env, String,
+};
 
-// ---------------------------------------------------------------------------
-// Constants
-// ---------------------------------------------------------------------------
+pub mod events;
 
-/// Maximum byte length of escrow metadata. Metadata longer than this is
-/// rejected with [`EscrowError::MetadataTooLong`] before any storage write.
+#[cfg(test)]
+mod test;
+
+use events::{EscrowCreated, EscrowDisputed, EscrowRefunded, EscrowReleased, EscrowResolved};
+
+/// Maximum byte length of escrow metadata.
 pub const MAX_METADATA_LEN: u32 = 128;
 
 /// Maximum number of times a single escrow deadline may be extended.
 pub const MAX_EXTENSIONS: u32 = 3;
 
-/// Maximum duration (in ledger seconds) of a single deadline extension.
-pub const MAX_EXTENSION_DURATION: u64 = 30 * 24 * 60 * 60; // 30 days
-
-/// Schema version emitted with every lifecycle event.
-pub const EVENT_VERSION: u32 = 1;
+/// Maximum length of a single deadline extension, in ledgers.
+pub const MAX_EXTENSION_DURATION: u64 = 30 * 24 * 60 * 60;
 
 /// Schema version for the dispute record. Bumped only on breaking changes so
 /// existing dispute entries remain readable across upgrades.
 pub const DISPUTE_SCHEMA_VERSION: u32 = 1;
 
-/// TTL threshold (ledgers) below which a persistent entry is renewed on read.
+/// TTL threshold (ledgers) below which a persistent entry is renewed.
 pub const ESCROW_TTL_THRESHOLD: u32 = 100;
 
 /// TTL extension (ledgers) applied on renewal.
 pub const ESCROW_TTL_EXTEND_TO: u32 = 1000;
-
-// ---------------------------------------------------------------------------
-// Storage keys
-// ---------------------------------------------------------------------------
 
 /// Deterministic storage keys for the escrow contract.
 #[contracttype]
 #[derive(Clone)]
 pub enum DataKey {
     /// Single escrow record stored in persistent storage.
-    Escrow(),
+    Escrow,
     /// Dispute record, keyed by schema version for upgrade compatibility.
     Dispute(u32),
 }
-
-// ---------------------------------------------------------------------------
-// Escrow state and record types
-// ---------------------------------------------------------------------------
 
 /// Lifecycle states for an escrow.
 #[contracttype]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EscrowState {
+    /// Funded and awaiting release, refund, or dispute.
     Created,
-    Funded,
+    /// Paid to the beneficiary by the creator.
     Released,
+    /// Refunded by the creator.
     Cancelled,
+    /// Refunded after the deadline.
     Expired,
+    /// Frozen until the arbiter resolves the dispute.
     Disputed,
+    /// Paid out by the arbiter; see [`Dispute::status`].
+    Resolved,
+}
+
+/// Outcome of a dispute.
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Resolution {
+    /// The beneficiary was paid.
+    Released,
+    /// The creator was refunded.
+    Refunded,
+}
+
+/// Status of a dispute.
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DisputeStatus {
+    /// Waiting for the arbiter.
+    Open,
+    /// Resolved: the beneficiary was paid.
+    Released,
+    /// Resolved: the creator was refunded.
+    Refunded,
 }
 
 /// Persisted escrow record.
-///
-/// `remaining` tracks the balance still held by the escrow. It starts equal to
-/// `amount` and is decremented by each partial release; the escrow transitions
-/// to `Released` only when `remaining` reaches zero.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Escrow {
     pub creator: Address,
     pub beneficiary: Address,
     pub asset: Address,
+    /// Total amount deposited.
     pub amount: i128,
+    /// Amount still held: `amount` until a terminal state, then zero.
     pub remaining: i128,
     pub state: EscrowState,
+    /// Ledger sequence at which the escrow expires.
     pub deadline: u32,
     pub extension_count: u32,
     pub metadata: String,
+    /// Third party that resolves disputes; `None` disables disputes.
+    pub arbiter: Option<Address>,
 }
 
 /// Persisted dispute record.
-///
-/// `opened_by` records the party that opened the dispute (creator or
-/// beneficiary). `arbiter` is the optional designated resolver; when `None`
-/// the creator resolves. `resolved` guards against replay of resolution.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Dispute {
     pub schema_version: u32,
-    pub opened_by: Address,
-    pub arbiter: Option<Address>,
-    pub resolved: bool,
-    pub release_to_beneficiary: bool,
+    pub raised_by: Address,
+    /// Ledger sequence at which the dispute was raised.
+    pub raised_at: u32,
+    pub arbiter: Address,
+    pub status: DisputeStatus,
+    /// Ledger sequence at which the dispute was resolved.
+    pub resolved_at: Option<u32>,
 }
 
-// ---------------------------------------------------------------------------
-// Errors
-// ---------------------------------------------------------------------------
-
-/// Error codes returned by the escrow contract.
+/// Error codes returned by the escrow contract. Registered in
+/// `contracts/ERROR_CODES.md`; append only, never renumber.
 #[contracterror]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u32)]
@@ -185,215 +186,404 @@ pub enum EscrowError {
     ExtensionTooLong = 19,
     TooManyExtensions = 20,
     NotExpired = 21,
+    /// The arbiter is the creator or the beneficiary.
+    InvalidArbiter = 22,
+    /// The escrow was created without an arbiter, so it cannot be disputed.
+    NoArbiter = 23,
+    /// The deadline has passed; the escrow can only be refunded or released.
+    DisputeWindowClosed = 24,
 }
 
-// ---------------------------------------------------------------------------
-// Metadata character policy
-// ---------------------------------------------------------------------------
-
-/// Returns `true` when every byte in `metadata` is a printable ASCII character
-/// (`0x20`–`0x7E`). Empty metadata is always accepted.
+/// Returns `true` when every byte in `metadata` is printable ASCII
+/// (`0x20`-`0x7E`). The caller must have checked [`MAX_METADATA_LEN`].
 fn is_supported_metadata(metadata: &String) -> bool {
-    let len = metadata.len();
-    if len == 0 {
-        return true;
-    }
-    let mut buf: [u8; 128] = [0u8; 128];
-    metadata.copy_into_slice(&mut buf[..len as usize]);
-    buf[..len as usize]
-        .iter()
-        .all(|b| (0x20..=0x7E).contains(b))
+    let len = metadata.len() as usize;
+    let mut buf = [0u8; MAX_METADATA_LEN as usize];
+    metadata.copy_into_slice(&mut buf[..len]);
+    buf[..len].iter().all(|b| (0x20..=0x7E).contains(b))
 }
 
-// ---------------------------------------------------------------------------
-// Event emission
-// ---------------------------------------------------------------------------
-
-/// Emit a versioned lifecycle event.
-///
-/// Topics: `(EVENT_VERSION, event_name, actor_address)`.
-/// Data:   `(amount, state)`.
-fn emit_lifecycle_event(
-    env: &Env,
-    name: Symbol,
-    actor: &Address,
-    amount: i128,
-    state: EscrowState,
-) {
-    env.events().publish(
-        (EVENT_VERSION, name, actor.clone()),
-        (amount, state),
-    );
-}
-
-// ---------------------------------------------------------------------------
-// Storage helpers
-// ---------------------------------------------------------------------------
-
-/// Read the escrow record from persistent storage, renewing its TTL.
-fn load_escrow(env: &Env) -> Option<Escrow> {
-    let key = DataKey::Escrow();
-    match env.storage().persistent().get(&key) {
-        Some(escrow) => {
-            env.storage()
-                .persistent()
-                .extend_ttl(&key, ESCROW_TTL_THRESHOLD, ESCROW_TTL_EXTEND_TO);
-            Some(escrow)
-        }
-        None => None,
-    }
+/// Read the escrow record, renewing its TTL.
+fn load_escrow(env: &Env) -> Result<Escrow, EscrowError> {
+    let key = DataKey::Escrow;
+    let storage = env.storage().persistent();
+    let escrow = storage.get(&key).ok_or(EscrowError::NotInitialized)?;
+    storage.extend_ttl(&key, ESCROW_TTL_THRESHOLD, ESCROW_TTL_EXTEND_TO);
+    Ok(escrow)
 }
 
 /// Persist the escrow record and (re)arm its TTL.
 fn save_escrow(env: &Env, escrow: &Escrow) {
-    let key = DataKey::Escrow();
-    env.storage().persistent().set(&key, escrow);
-    env.storage()
-        .persistent()
-        .extend_ttl(&key, ESCROW_TTL_THRESHOLD, ESCROW_TTL_EXTEND_TO);
+    let key = DataKey::Escrow;
+    let storage = env.storage().persistent();
+    storage.set(&key, escrow);
+    storage.extend_ttl(&key, ESCROW_TTL_THRESHOLD, ESCROW_TTL_EXTEND_TO);
 }
 
-/// Read the dispute record for the current schema version, renewing its TTL.
+/// Read the dispute record, renewing its TTL.
 fn load_dispute(env: &Env) -> Option<Dispute> {
     let key = DataKey::Dispute(DISPUTE_SCHEMA_VERSION);
-    match env.storage().persistent().get(&key) {
-        Some(dispute) => {
-            env.storage()
-                .persistent()
-                .extend_ttl(&key, ESCROW_TTL_THRESHOLD, ESCROW_TTL_EXTEND_TO);
-            Some(dispute)
-        }
-        None => None,
-    }
+    let storage = env.storage().persistent();
+    let dispute = storage.get(&key)?;
+    storage.extend_ttl(&key, ESCROW_TTL_THRESHOLD, ESCROW_TTL_EXTEND_TO);
+    Some(dispute)
 }
 
 /// Persist the dispute record and (re)arm its TTL.
 fn save_dispute(env: &Env, dispute: &Dispute) {
     let key = DataKey::Dispute(DISPUTE_SCHEMA_VERSION);
-    env.storage().persistent().set(&key, dispute);
-    env.storage()
-        .persistent()
-        .extend_ttl(&key, ESCROW_TTL_THRESHOLD, ESCROW_TTL_EXTEND_TO);
+    let storage = env.storage().persistent();
+    storage.set(&key, dispute);
+    storage.extend_ttl(&key, ESCROW_TTL_THRESHOLD, ESCROW_TTL_EXTEND_TO);
 }
 
-// ---------------------------------------------------------------------------
-// Contract
-// ---------------------------------------------------------------------------
+/// Move the escrow to the terminal `state` and pay everything it holds to `to`.
+///
+/// The state is saved before the token call, so a re-entrant token contract
+/// sees a terminal escrow and cannot be paid twice. Returns the amount paid.
+fn settle(env: &Env, mut escrow: Escrow, state: EscrowState, to: &Address) -> i128 {
+    let payout = escrow.remaining;
+    escrow.remaining = 0;
+    escrow.state = state;
+    save_escrow(env, &escrow);
+
+    token::Client::new(env, &escrow.asset).transfer(&env.current_contract_address(), to, &payout);
+    payout
+}
 
 #[contract]
 pub struct EscrowContract;
 
 #[contractimpl]
 impl EscrowContract {
-    /// Open a dispute on a funded escrow.
+    /// Create and fund an escrow without metadata or an arbiter.
     ///
-    /// Only the creator or the beneficiary may open a dispute, and only while
-    /// the escrow is `Funded`. Opening a dispute moves the escrow into the
-    /// `Disputed` state and records the opener plus an optional arbiter.
-    /// Re-opening an already-disputed escrow fails with
-    /// [`EscrowError::DisputeAlreadyOpen`].
-    pub fn open_dispute(
+    /// See [`EscrowContract::create_with_arbiter`]. An escrow created this way
+    /// cannot be disputed.
+    pub fn create(
         env: Env,
-        opener: Address,
-        arbiter: Option<Address>,
+        creator: Address,
+        beneficiary: Address,
+        asset: Address,
+        amount: i128,
+        deadline: u32,
     ) -> Result<(), EscrowError> {
-        opener.require_auth();
+        let metadata = String::from_str(&env, "");
+        create_escrow(&env, creator, beneficiary, asset, amount, deadline, metadata, None)
+    }
 
-        let mut escrow = load_escrow(&env).ok_or(EscrowError::EscrowNotFound)?;
+    /// Create and fund an escrow with metadata but no arbiter.
+    ///
+    /// See [`EscrowContract::create_with_arbiter`]. An escrow created this way
+    /// cannot be disputed.
+    pub fn create_with_metadata(
+        env: Env,
+        creator: Address,
+        beneficiary: Address,
+        asset: Address,
+        amount: i128,
+        deadline: u32,
+        metadata: String,
+    ) -> Result<(), EscrowError> {
+        create_escrow(&env, creator, beneficiary, asset, amount, deadline, metadata, None)
+    }
 
-        if opener != escrow.creator && opener != escrow.beneficiary {
+    /// Create and fund an escrow whose disputes are resolved by `arbiter`.
+    ///
+    /// Requires `creator` auth and transfers `amount` from the creator to this
+    /// contract. `deadline` is the ledger sequence at which
+    /// [`EscrowContract::refund_expired`] becomes available.
+    ///
+    /// Fails with `InvalidAmount` if `amount` is not positive, `InvalidArbiter`
+    /// if the arbiter is a party to the escrow, `MetadataTooLong` or
+    /// `InvalidMetadata` if the metadata is over [`MAX_METADATA_LEN`] bytes or
+    /// not printable ASCII, and `AlreadyInitialized` if an escrow exists.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_with_arbiter(
+        env: Env,
+        creator: Address,
+        beneficiary: Address,
+        asset: Address,
+        amount: i128,
+        deadline: u32,
+        metadata: String,
+        arbiter: Address,
+    ) -> Result<(), EscrowError> {
+        create_escrow(&env, creator, beneficiary, asset, amount, deadline, metadata, Some(arbiter))
+    }
+
+    /// Add funds to the escrow. Requires creator auth.
+    ///
+    /// The deposit is added to the escrowed amount, so it is paid out or
+    /// refunded with the rest. `asset` must be the asset bound at creation.
+    pub fn deposit(env: Env, asset: Address, amount: i128) -> Result<(), EscrowError> {
+        let mut escrow = load_escrow(&env)?;
+        escrow.creator.require_auth();
+
+        if asset != escrow.asset {
+            return Err(EscrowError::AssetMismatch);
+        }
+        if escrow.state != EscrowState::Created {
+            return Err(EscrowError::NotCreated);
+        }
+        if amount <= 0 {
+            return Err(EscrowError::InvalidAmount);
+        }
+
+        // `remaining` equals `amount` here, so one overflow check covers both.
+        escrow.amount = escrow.amount.checked_add(amount).ok_or(EscrowError::InvalidAmount)?;
+        escrow.remaining = escrow.amount;
+        save_escrow(&env, &escrow);
+
+        token::Client::new(&env, &escrow.asset).transfer(
+            &escrow.creator,
+            env.current_contract_address(),
+            &amount,
+        );
+        Ok(())
+    }
+
+    /// Pay the escrow to the beneficiary. Requires creator auth.
+    ///
+    /// `asset` must be the asset bound at creation. Fails with `NotCreated`
+    /// if the escrow is disputed or already settled.
+    pub fn release(env: Env, asset: Address) -> Result<(), EscrowError> {
+        let escrow = load_escrow(&env)?;
+        escrow.creator.require_auth();
+
+        if asset != escrow.asset {
+            return Err(EscrowError::AssetMismatch);
+        }
+        if escrow.state != EscrowState::Created {
+            return Err(EscrowError::NotCreated);
+        }
+
+        let beneficiary = escrow.beneficiary.clone();
+        let amount = settle(&env, escrow, EscrowState::Released, &beneficiary);
+        EscrowReleased { beneficiary, amount }.publish(&env);
+        Ok(())
+    }
+
+    /// Cancel the escrow and refund the creator. Requires creator auth.
+    ///
+    /// Fails with `NotCreated` if the escrow is disputed or already settled.
+    pub fn cancel(env: Env) -> Result<(), EscrowError> {
+        let escrow = load_escrow(&env)?;
+        escrow.creator.require_auth();
+
+        if escrow.state != EscrowState::Created {
+            return Err(EscrowError::NotCreated);
+        }
+
+        let creator = escrow.creator.clone();
+        let amount = settle(&env, escrow, EscrowState::Cancelled, &creator);
+        EscrowRefunded { creator, amount, reason: symbol_short!("cancelled") }.publish(&env);
+        Ok(())
+    }
+
+    /// Refund the creator once the deadline is reached.
+    ///
+    /// Permissionless: no auth is required and the funds only go to the
+    /// creator, so anyone (such as a keeper job) may call it. Available when the
+    /// ledger sequence is at or past the deadline; before that it fails with
+    /// `NotExpired`. Fails with `NotCreated` if the escrow is disputed or
+    /// already settled.
+    pub fn refund_expired(env: Env) -> Result<(), EscrowError> {
+        let escrow = load_escrow(&env)?;
+
+        if escrow.state != EscrowState::Created {
+            return Err(EscrowError::NotCreated);
+        }
+        if env.ledger().sequence() < escrow.deadline {
+            return Err(EscrowError::NotExpired);
+        }
+
+        let creator = escrow.creator.clone();
+        let amount = settle(&env, escrow, EscrowState::Expired, &creator);
+        EscrowRefunded { creator, amount, reason: symbol_short!("expired") }.publish(&env);
+        Ok(())
+    }
+
+    /// Extend the deadline by `extension` ledgers and return the new deadline.
+    ///
+    /// Requires `actor` auth, and `actor` must be the creator. `extension` must
+    /// be positive and at most [`MAX_EXTENSION_DURATION`], and an escrow can be
+    /// extended at most [`MAX_EXTENSIONS`] times.
+    pub fn extend_deadline(env: Env, actor: Address, extension: u64) -> Result<u32, EscrowError> {
+        actor.require_auth();
+        let mut escrow = load_escrow(&env)?;
+
+        if actor != escrow.creator {
             return Err(EscrowError::Unauthorized);
         }
-        if escrow.state == EscrowState::Disputed {
-            return Err(EscrowError::DisputeAlreadyOpen);
+        if escrow.state != EscrowState::Created {
+            return Err(EscrowError::NotCreated);
         }
-        if escrow.state != EscrowState::Funded {
-            return Err(EscrowError::InvalidState);
+        if extension == 0 || extension > MAX_EXTENSION_DURATION {
+            return Err(EscrowError::ExtensionTooLong);
+        }
+        if escrow.extension_count >= MAX_EXTENSIONS {
+            return Err(EscrowError::TooManyExtensions);
         }
 
-        let dispute = Dispute {
-            schema_version: DISPUTE_SCHEMA_VERSION,
-            opened_by: opener.clone(),
-            arbiter,
-            resolved: false,
-            release_to_beneficiary: false,
-        };
-        save_dispute(&env, &dispute);
+        escrow.deadline = u32::try_from(u64::from(escrow.deadline) + extension)
+            .map_err(|_| EscrowError::DeadlineOverflow)?;
+        escrow.extension_count += 1;
+        save_escrow(&env, &escrow);
+        Ok(escrow.deadline)
+    }
 
+    /// Dispute the escrow, freezing the funds until the arbiter resolves it.
+    ///
+    /// Requires `caller` auth, and `caller` must be the creator or the
+    /// beneficiary. Only valid strictly before the deadline.
+    ///
+    /// Fails with `Unauthorized` for any other caller, `DisputeAlreadyOpen` if
+    /// already disputed, `NotCreated` if already settled, `NoArbiter` if no
+    /// arbiter was set at creation, and `DisputeWindowClosed` at or after the
+    /// deadline.
+    pub fn raise_dispute(env: Env, caller: Address) -> Result<(), EscrowError> {
+        caller.require_auth();
+        let mut escrow = load_escrow(&env)?;
+
+        if caller != escrow.creator && caller != escrow.beneficiary {
+            return Err(EscrowError::Unauthorized);
+        }
+        match escrow.state {
+            EscrowState::Created => {}
+            EscrowState::Disputed => return Err(EscrowError::DisputeAlreadyOpen),
+            _ => return Err(EscrowError::NotCreated),
+        }
+        let arbiter = escrow.arbiter.clone().ok_or(EscrowError::NoArbiter)?;
+        if env.ledger().sequence() >= escrow.deadline {
+            return Err(EscrowError::DisputeWindowClosed);
+        }
+
+        save_dispute(
+            &env,
+            &Dispute {
+                schema_version: DISPUTE_SCHEMA_VERSION,
+                raised_by: caller.clone(),
+                raised_at: env.ledger().sequence(),
+                arbiter: arbiter.clone(),
+                status: DisputeStatus::Open,
+                resolved_at: None,
+            },
+        );
         escrow.state = EscrowState::Disputed;
         save_escrow(&env, &escrow);
 
-        emit_lifecycle_event(
-            &env,
-            Symbol::new(&env, "dispute_opened"),
-            &opener,
-            escrow.remaining,
-            EscrowState::Disputed,
-        );
+        EscrowDisputed { raised_by: caller, arbiter, amount: escrow.remaining }.publish(&env);
         Ok(())
     }
 
-    /// Resolve an open dispute.
+    /// Resolve the open dispute and pay out the escrow.
     ///
-    /// Only the designated arbiter (or the creator when no arbiter was set)
-    /// may resolve. `release_to_beneficiary` selects whether the remaining
-    /// balance is paid to the beneficiary (`true`) or refunded to the creator
-    /// (`false`). Resolving an already-resolved dispute fails with
-    /// [`EscrowError::DisputeAlreadyResolved`] (replay protection).
+    /// Requires `caller` auth, and `caller` must be the arbiter set at creation.
+    /// `Resolution::Released` pays the beneficiary; `Resolution::Refunded`
+    /// refunds the creator. Valid before and after the deadline.
+    ///
+    /// Fails with `Unauthorized` for any other caller, `DisputeNotOpen` if no
+    /// dispute was raised, and `DisputeAlreadyResolved` on replay.
     pub fn resolve_dispute(
         env: Env,
-        resolver: Address,
-        release_to_beneficiary: bool,
+        caller: Address,
+        resolution: Resolution,
     ) -> Result<(), EscrowError> {
-        resolver.require_auth();
-
-        let mut escrow = load_escrow(&env).ok_or(EscrowError::EscrowNotFound)?;
+        caller.require_auth();
+        let escrow = load_escrow(&env)?;
         let mut dispute = load_dispute(&env).ok_or(EscrowError::DisputeNotOpen)?;
 
-        if escrow.state != EscrowState::Disputed {
-            return Err(EscrowError::DisputeNotOpen);
+        if caller != dispute.arbiter {
+            return Err(EscrowError::Unauthorized);
         }
-        if dispute.resolved {
+        if dispute.status != DisputeStatus::Open {
             return Err(EscrowError::DisputeAlreadyResolved);
         }
 
-        let authorized = match &dispute.arbiter {
-            Some(arbiter) => resolver == *arbiter,
-            None => resolver == escrow.creator,
+        let (status, recipient) = match resolution {
+            Resolution::Released => (DisputeStatus::Released, escrow.beneficiary.clone()),
+            Resolution::Refunded => (DisputeStatus::Refunded, escrow.creator.clone()),
         };
-        if !authorized {
-            return Err(EscrowError::Unauthorized);
-        }
-
-        let token_client = token::Client::new(&env, &escrow.asset);
-        let payout = escrow.remaining;
-        if release_to_beneficiary {
-            token_client.transfer(&env.current_contract_address(), &escrow.beneficiary, &payout);
-            escrow.remaining = 0;
-            escrow.state = EscrowState::Released;
-        } else {
-            token_client.transfer(&env.current_contract_address(), &escrow.creator, &payout);
-            escrow.remaining = 0;
-            escrow.state = EscrowState::Cancelled;
-        }
-
-        dispute.resolved = true;
-        dispute.release_to_beneficiary = release_to_beneficiary;
+        dispute.status = status;
+        dispute.resolved_at = Some(env.ledger().sequence());
         save_dispute(&env, &dispute);
-        save_escrow(&env, &escrow);
 
-        emit_lifecycle_event(
-            &env,
-            Symbol::new(&env, "dispute_resolved"),
-            &resolver,
-            payout,
-            escrow.state,
-        );
+        let amount = settle(&env, escrow, EscrowState::Resolved, &recipient);
+
+        EscrowResolved { arbiter: caller, recipient, amount, resolution }.publish(&env);
         Ok(())
     }
 
-    /// Read the current dispute record, if any.
+    /// Read the escrow record. Fails with `NotInitialized` if none exists.
+    pub fn get(env: Env) -> Result<Escrow, EscrowError> {
+        load_escrow(&env)
+    }
+
+    /// Read the dispute record, if a dispute was ever raised.
     pub fn get_dispute(env: Env) -> Option<Dispute> {
         load_dispute(&env)
     }
+}
+
+/// Shared body of the `create*` entry points.
+#[allow(clippy::too_many_arguments)]
+fn create_escrow(
+    env: &Env,
+    creator: Address,
+    beneficiary: Address,
+    asset: Address,
+    amount: i128,
+    deadline: u32,
+    metadata: String,
+    arbiter: Option<Address>,
+) -> Result<(), EscrowError> {
+    creator.require_auth();
+
+    if env.storage().persistent().has(&DataKey::Escrow) {
+        return Err(EscrowError::AlreadyInitialized);
+    }
+    if amount <= 0 {
+        return Err(EscrowError::InvalidAmount);
+    }
+    if metadata.len() > MAX_METADATA_LEN {
+        return Err(EscrowError::MetadataTooLong);
+    }
+    if !is_supported_metadata(&metadata) {
+        return Err(EscrowError::InvalidMetadata);
+    }
+    if arbiter.as_ref().is_some_and(|a| *a == creator || *a == beneficiary) {
+        return Err(EscrowError::InvalidArbiter);
+    }
+
+    let escrow = Escrow {
+        creator,
+        beneficiary,
+        asset,
+        amount,
+        remaining: amount,
+        state: EscrowState::Created,
+        deadline,
+        extension_count: 0,
+        metadata,
+        arbiter,
+    };
+    save_escrow(env, &escrow);
+
+    token::Client::new(env, &escrow.asset).transfer(
+        &escrow.creator,
+        env.current_contract_address(),
+        &amount,
+    );
+
+    EscrowCreated {
+        creator: escrow.creator,
+        beneficiary: escrow.beneficiary,
+        asset: escrow.asset,
+        amount,
+        deadline,
+        arbiter: escrow.arbiter,
+    }
+    .publish(env);
+    Ok(())
 }

@@ -23,6 +23,20 @@ export const requireSuperAdmin = (req, res, next) => {
   next();
 };
 
+const ISO_UTC_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
+
+/**
+ * Whether legacy bearer tokens are still accepted. Fails closed: the cutoff must
+ * be a strict ISO 8601 UTC timestamp. Date.parse alone is not enough, because it
+ * guesses at malformed input ("disabled 2099" parses as the year 2099).
+ */
+const isLegacyBearerAllowed = () => {
+  if (process.env.LEGACY_BEARER_AUTH_ENABLED !== "true") return false;
+  const until = process.env.LEGACY_BEARER_AUTH_UNTIL ?? "";
+  // An impossible date such as month 13 gives NaN, and this comparison is false.
+  return ISO_UTC_TIMESTAMP.test(until) && Date.now() < Date.parse(until);
+};
+
 export const authenticate = async (req, res, next) => {
   try {
     const bearerToken = req.headers.authorization?.split(" ")[1];
@@ -36,8 +50,9 @@ export const authenticate = async (req, res, next) => {
       const session = await db("auth_sessions").where({ id: decoded.sessionId, user_id: decoded.userId }).whereNull("revoked_at").where("expires_at", ">", new Date()).first();
       if (!session) return res.status(401).json({ error: "Session expired" });
     }
-    const legacyBearerUntil = Date.parse(process.env.LEGACY_BEARER_AUTH_UNTIL || "");
-    if (bearerToken && (process.env.LEGACY_BEARER_AUTH_ENABLED !== "true" || !Number.isFinite(legacyBearerUntil) || Date.now() >= legacyBearerUntil)) return res.status(401).json({ error: "Bearer authentication is disabled" });
+    if (bearerToken && !isLegacyBearerAllowed()) {
+      return res.status(401).json({ error: "Bearer authentication is disabled" });
+    }
     const user = await db("users").where({ id: decoded.userId }).first();
     if (!user) {
       return res.status(401).json({ error: "Invalid token" });

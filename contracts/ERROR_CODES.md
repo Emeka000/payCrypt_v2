@@ -31,23 +31,37 @@ source.
 
 ## Registered crates
 
-### `escrow` (`contracts/escrow`) — BLOCKED
+### `escrow` (`contracts/escrow`) — `EscrowError`
 
-`contracts/escrow/src/lib.rs` contains two conflicting numberings for the escrow
-error codes, and the crate does not compile as written. The `EscrowError` header
-is missing before the block that defines codes `5`–`16`, which is a parse error.
-The variants used in the crate are not all defined by the complete `EscrowError`
-block (`1`–`10`).
+| Code | Name |
+|------|------|
+| 1 | `NotInitialized` |
+| 2 | `Unauthorized` |
+| 3 | `EscrowNotFound` |
+| 4 | `InvalidState` |
+| 5 | `AlreadyCancelled` |
+| 6 | `ExtensionLimitReached` |
+| 7 | `InvalidExtension` |
+| 8 | `DeadlineOverflow` |
+| 9 | `AmountExceedsRemaining` |
+| 10 | `AlreadyInitialized` |
+| 11 | `DisputeAlreadyOpen` |
+| 12 | `DisputeNotOpen` |
+| 13 | `DisputeAlreadyResolved` |
+| 14 | `InvalidAmount` |
+| 15 | `AssetMismatch` |
+| 16 | `MetadataTooLong` |
+| 17 | `InvalidMetadata` |
+| 18 | `NotCreated` |
+| 19 | `ExtensionTooLong` |
+| 20 | `TooManyExtensions` |
+| 21 | `NotExpired` |
+| 22 | `InvalidArbiter` |
+| 23 | `NoArbiter` |
+| 24 | `DisputeWindowClosed` |
 
-Until the escrow owners pick the released numbering, this crate has no registered
-codes. Candidate blocks found in the source:
-
-| Block | Codes |
-|-------|-------|
-| `EscrowError` (complete enum) | `NotInitialized = 1`, `Unauthorized = 2`, `EscrowNotFound = 3`, `InvalidState = 4`, `AlreadyCancelled = 5`, `ExtensionLimitReached = 6`, `InvalidExtension = 7`, `DeadlineOverflow = 8`, `AmountExceedsRemaining = 9`, `AlreadyInitialized = 10` |
-| Orphan fragment (no enum header) | `InvalidAmount = 5`, `AssetMismatch = 6`, `MetadataTooLong = 7`, `InvalidMetadata = 8`, `NotCreated = 9`, `ExtensionTooLong = 10`, `TooManyExtensions = 11`, `DeadlineOverflow = 12`, `NotExpired = 13`, `AlreadyCancelled = 14`, `ExtensionLimitReached = 15`, `InvalidExtension = 16` |
-
-The escrow README lists a third numbering, which matches neither block.
+`contracts/escrow/src/error.rs` and `errors.rs` define other enums but are not
+declared as modules, so they are not registered.
 
 ### `tag-contract` (`contracts/tag`) — `TagError`
 

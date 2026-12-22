@@ -1,17 +1,28 @@
 [package]
 name = "escrow"
 version = "0.1.0"
-edition.workspace = true
-license.workspace = true
-repository.workspace = true
+edition = "2021"
+rust-version = "1.84"
+description = "Soroban escrow with arbitrated disputes and permissionless refund after expiry."
+license = "MIT"
+publish = false
 
 [lib]
 crate-type = ["cdylib", "rlib"]
+doctest = false
 
 [dependencies]
-soroban-sdk.workspace = true
-soroban-token-sdk.workspace = true
+soroban-sdk = "=23.5.3"
 
 [dev-dependencies]
-soroban-sdk = { workspace = true, features = ["testutils"] }
-proptest = "1"
+soroban-sdk = { version = "=23.5.3", features = ["testutils"] }
+# soroban-env-host 23.0.1's testutils still target the 2.x signing API; without
+# this pin the resolver selects ed25519-dalek 3.x and testutils fails to build.
+ed25519-dalek = "=2.2.0"
+
+[profile.release]
+opt-level = "z"
+overflow-checks = true
+lto = true
+codegen-units = 1
+panic = "abort"

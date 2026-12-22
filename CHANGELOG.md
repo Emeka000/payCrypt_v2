@@ -12,8 +12,23 @@ All notable changes to this project will be documented in this file.
   match the reason out-of-band (issue #1005).
 
 ### Added
+- Escrow disputes (#1082): `raise_dispute` and `resolve_dispute` on the escrow
+  contract, an arbiter fixed at creation, and matching fields and methods in
+  `EscrowService`. Replaces `open_dispute`, which let the party opening the
+  dispute choose the arbiter.
+- Escrow auto-refund (#1081): permissionless `refund_expired` entry point and an
+  `escrow-refund` worker that sweeps expired escrows. The worker needs the
+  `SOROBAN_*` and `ESCROW_KEEPER_SECRET` settings in `backend/.env.example`.
+
+### Fixed
+- The escrow contract compiles and has its `create`, `deposit`, `release`,
+  `cancel`, `extend_deadline` and `get` entry points again. Deposits are now
+  added to the escrowed amount instead of being stranded in the contract.
 
 ### Security
+- Legacy bearer tokens are rejected unless `LEGACY_BEARER_AUTH_UNTIL` is a full
+  ISO 8601 UTC timestamp. Malformed values such as `disabled 2099` were
+  previously parsed as a future date and let tokens through (#1080).
 - Circuit breaker inspection and reset endpoints are now restricted to
   authenticated admins, resets are rate-limited, and successful resets are
   written to the audit log (#553).

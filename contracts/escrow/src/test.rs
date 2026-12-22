@@ -1,15 +1,25 @@
 #![cfg(test)]
 
 use super::*;
-use soroban_sdk::{testutils::{Address as _, Events as _}, token, Address, Env, IntoVal, Symbol};
+extern crate std;
+
+use soroban_sdk::{
+    symbol_short,
+    testutils::{storage::Persistent as _, Address as _, Events as _, Ledger as _},
+    token, vec, Address, Env, String,
+};
 
 fn setup(env: &Env) -> (Address, Address, Address, Address) {
-    let contract_id = env.register_contract(None, EscrowContract);
+    let contract_id = env.register(EscrowContract, ());
     let depositor = Address::generate(env);
     let beneficiary = Address::generate(env);
     let token_admin = Address::generate(env);
-    let token_id = env.register_stellar_asset_contract(token_admin);
+    let token_id = env.register_stellar_asset_contract_v2(token_admin).address();
     (contract_id, depositor, beneficiary, token_id)
+}
+
+fn escrow_ttl(env: &Env, contract_id: &Address) -> u32 {
+    env.as_contract(contract_id, || env.storage().persistent().get_ttl(&DataKey::Escrow))
 }
 
 #[test]
@@ -63,11 +73,13 @@ fn cancel_before_funding_refunds_depositor() {
 #[test]
 fn cancel_requires_depositor_auth() {
     let env = Env::default();
+    env.mock_all_auths();
     let (contract_id, depositor, beneficiary, token_id) = setup(&env);
     let client = EscrowContractClient::new(&env, &contract_id);
 
     token::StellarAssetClient::new(&env, &token_id).mint(&depositor, &100);
     client.create(&depositor, &beneficiary, &token_id, &100, &(env.ledger().sequence() + 10));
+    env.set_auths(&[]);
 
     // No auth mocked: the depositor's require_auth must reject the caller.
     assert!(client.try_cancel().is_err());
@@ -92,7 +104,7 @@ fn cancel_cannot_be_replayed() {
 }
 
 #[test]
-fn expire_after_expiry_ledger() {
+fn refund_expired_refunds_exactly_at_the_deadline() {
     let env = Env::default();
     env.mock_all_auths();
     let (contract_id, depositor, beneficiary, token_id) = setup(&env);
@@ -101,10 +113,12 @@ fn expire_after_expiry_ledger() {
     token::StellarAssetClient::new(&env, &token_id).mint(&depositor, &100);
     client.create(&depositor, &beneficiary, &token_id, &100, &(env.ledger().sequence() + 5));
 
-    assert_eq!(client.try_expire(), Err(Ok(EscrowError::NotExpired)));
+    env.ledger().set_sequence_number(env.ledger().sequence() + 4);
+    assert_eq!(client.try_refund_expired(), Err(Ok(EscrowError::NotExpired)));
+    assert_eq!(token::Client::new(&env, &token_id).balance(&depositor), 0);
 
-    env.ledger().set_sequence_number(env.ledger().sequence() + 5);
-    client.expire();
+    env.ledger().set_sequence_number(env.ledger().sequence() + 1);
+    client.refund_expired();
 
     assert_eq!(token::Client::new(&env, &token_id).balance(&depositor), 100);
     assert_eq!(client.get().state, EscrowState::Expired);
@@ -146,7 +160,7 @@ fn release_rejects_mismatched_asset() {
     let client = EscrowContractClient::new(&env, &contract_id);
 
     let other_admin = Address::generate(&env);
-    let other_token = env.register_stellar_asset_contract(other_admin);
+    let other_token = env.register_stellar_asset_contract_v2(other_admin).address();
 
     token::StellarAssetClient::new(&env, &token_id).mint(&depositor, &100);
     client.create(&depositor, &beneficiary, &token_id, &100, &(env.ledger().sequence() + 10));
@@ -164,7 +178,7 @@ fn deposit_rejects_mismatched_asset() {
     let client = EscrowContractClient::new(&env, &contract_id);
 
     let other_admin = Address::generate(&env);
-    let other_token = env.register_stellar_asset_contract(other_admin);
+    let other_token = env.register_stellar_asset_contract_v2(other_admin).address();
 
     token::StellarAssetClient::new(&env, &token_id).mint(&depositor, &100);
     client.create(&depositor, &beneficiary, &token_id, &100, &(env.ledger().sequence() + 10));
@@ -180,11 +194,17 @@ fn deposit_with_correct_asset_succeeds() {
     let (contract_id, depositor, beneficiary, token_id) = setup(&env);
     let client = EscrowContractClient::new(&env, &contract_id);
 
-    token::StellarAssetClient::new(&env, &token_id).mint(&depositor, &100);
+    token::StellarAssetClient::new(&env, &token_id).mint(&depositor, &150);
     client.create(&depositor, &beneficiary, &token_id, &100, &(env.ledger().sequence() + 10));
     client.deposit(&token_id, &50);
 
     assert_eq!(client.get().state, EscrowState::Created);
+    assert_eq!(client.get().amount, 150);
+
+    // The deposit is paid out with the original amount, not stranded.
+    client.release(&token_id);
+    assert_eq!(token::Client::new(&env, &token_id).balance(&beneficiary), 150);
+    assert_eq!(client.try_deposit(&token_id, &50), Err(Ok(EscrowError::NotCreated)));
 }
 
 #[test]
@@ -203,11 +223,13 @@ fn deposit_rejects_zero_amount() {
 #[test]
 fn release_requires_depositor_auth() {
     let env = Env::default();
+    env.mock_all_auths();
     let (contract_id, depositor, beneficiary, token_id) = setup(&env);
     let client = EscrowContractClient::new(&env, &contract_id);
 
     token::StellarAssetClient::new(&env, &token_id).mint(&depositor, &100);
     client.create(&depositor, &beneficiary, &token_id, &100, &(env.ledger().sequence() + 10));
+    env.set_auths(&[]);
 
     assert!(client.try_release(&token_id).is_err());
     assert_eq!(client.get().state, EscrowState::Created);
@@ -295,9 +317,9 @@ fn ttl_renewal_extends_active_escrow_entry() {
     client.create(&depositor, &beneficiary, &token_id, &100, &expiry);
 
     // A read on an active escrow renews the persistent entry's TTL.
-    let before = env.storage().persistent().get_ttl(&DataKey::Escrow());
+    let before = escrow_ttl(&env, &contract_id);
     client.get();
-    let after = env.storage().persistent().get_ttl(&DataKey::Escrow());
+    let after = escrow_ttl(&env, &contract_id);
     assert!(after >= before);
 
     // The renewed entry survives simulated ledger advancement.
@@ -317,9 +339,9 @@ fn terminal_escrow_does_not_renew_ttl() {
     client.release(&token_id);
 
     // Terminal escrows are not renewed; the entry is allowed to lapse.
-    let before = env.storage().persistent().get_ttl(&DataKey::Escrow());
+    let before = escrow_ttl(&env, &contract_id);
     client.get();
-    let after = env.storage().persistent().get_ttl(&DataKey::Escrow());
+    let after = escrow_ttl(&env, &contract_id);
     assert!(after <= before);
 }
 
@@ -390,7 +412,7 @@ fn run_sequence(seed: u64, amount: i128, expiry_delta: u32, actions: &[Action]) 
         let result = match action {
             Action::Release => client.try_release(&token_id),
             Action::Cancel => client.try_cancel(),
-            Action::Expire => client.try_expire(),
+            Action::Expire => client.try_refund_expired(),
         };
 
         let state = client.get().state;
@@ -475,12 +497,14 @@ fn property_unauthorized_transitions_are_rejected() {
     // Authorization case: without mocked auths, transitions must fail and leave
     // the escrow balance untouched.
     let env = Env::default();
+    env.mock_all_auths();
     let (contract_id, depositor, beneficiary, token_id) = setup(&env);
     let client = EscrowContractClient::new(&env, &contract_id);
     let token = token::Client::new(&env, &token_id);
 
     token::StellarAssetClient::new(&env, &token_id).mint(&depositor, &100);
     client.create(&depositor, &beneficiary, &token_id, &100, &(env.ledger().sequence() + 10));
+    env.set_auths(&[]);
 
     assert!(client.try_release(&token_id).is_err());
     assert!(client.try_cancel().is_err());
@@ -489,9 +513,7 @@ fn property_unauthorized_transitions_are_rejected() {
 }
 
 #[test]
-fn property_failure_cases_leave_escrow_intact() {
-    // Failure case: a transition that cannot succeed (expire before the expiry
-    // ledger) must not move funds or change state.
+fn extend_deadline_moves_deadline_and_counts() {
     let env = Env::default();
     env.mock_all_auths();
     let (contract_id, depositor, beneficiary, token_id) = setup(&env);
@@ -510,12 +532,14 @@ fn property_failure_cases_leave_escrow_intact() {
 #[test]
 fn extend_deadline_requires_depositor_auth() {
     let env = Env::default();
+    env.mock_all_auths();
     let (contract_id, depositor, beneficiary, token_id) = setup(&env);
     let client = EscrowContractClient::new(&env, &contract_id);
 
     token::StellarAssetClient::new(&env, &token_id).mint(&depositor, &100);
     let deadline = env.ledger().sequence() + 10;
     client.create(&depositor, &beneficiary, &token_id, &100, &deadline);
+    env.set_auths(&[]);
 
     // No auth mocked: the depositor's require_auth must reject the caller.
     assert!(client.try_extend_deadline(&depositor, &5).is_err());
@@ -585,95 +609,284 @@ fn extend_deadline_enforces_max_count() {
     assert_eq!(client.get().extension_count, MAX_EXTENSIONS);
 }
 
-#[test]
-fn create_emits_versioned_lifecycle_event() {
+/// An escrow of 100 with an arbiter and a deadline 10 ledgers away.
+struct Fixture {
+    env: Env,
+    client: EscrowContractClient<'static>,
+    contract_id: Address,
+    token: token::Client<'static>,
+    creator: Address,
+    beneficiary: Address,
+    arbiter: Address,
+    deadline: u32,
+}
+
+fn arbitrated() -> Fixture {
     let env = Env::default();
     env.mock_all_auths();
-    let (contract_id, depositor, beneficiary, token_id) = setup(&env);
+    let (contract_id, creator, beneficiary, token_id) = setup(&env);
     let client = EscrowContractClient::new(&env, &contract_id);
+    let arbiter = Address::generate(&env);
+    let deadline = env.ledger().sequence() + 10;
+
+    token::StellarAssetClient::new(&env, &token_id).mint(&creator, &100);
+    let metadata = String::from_str(&env, "order 7");
+    client.create_with_arbiter(
+        &creator, &beneficiary, &token_id, &100, &deadline, &metadata, &arbiter,
+    );
     let token = token::Client::new(&env, &token_id);
+    Fixture { env, client, contract_id, token, creator, beneficiary, arbiter, deadline }
+}
 
+impl Fixture {
+    /// Asserts who holds the 100 units.
+    fn assert_balances(&self, creator: i128, beneficiary: i128, contract: i128) {
+        assert_eq!(self.token.balance(&self.creator), creator);
+        assert_eq!(self.token.balance(&self.beneficiary), beneficiary);
+        assert_eq!(self.token.balance(&self.contract_id), contract);
+    }
 
-    token::StellarAssetClient::new(&env, &token_id).mint(&depositor, &100);
-    client.create(&depositor, &beneficiary, &token_id, &100, &(env.ledger().sequence() + 10));
-
-    assert_eq!(client.try_expire(), Err(Ok(EscrowError::NotExpired)));
-    assert_eq!(token.balance(&contract_id), 100);
-    assert_eq!(token.balance(&depositor), 0);
-    assert_eq!(token.balance(&beneficiary), 0);
-    assert_eq!(client.get().state, EscrowState::Created);
-
-    let events = env.events().all();
-    let (_, topics, data) = events.last().unwrap();
-    assert_eq!(topics.len(), 3);
-    assert_eq!(topics.get(0).unwrap(), EVENT_VERSION.into_val(&env));
-    assert_eq!(topics.get(1).unwrap(), Symbol::new(&env, "created").into_val(&env));
-    assert_eq!(topics.get(2).unwrap(), depositor.clone().into_val(&env));
-    let (amount, state): (i128, EscrowState) = data.into_val(&env);
-    assert_eq!(amount, 100);
-    assert_eq!(state, EscrowState::Created);
+    /// Asserts that the last invocation's only event from the escrow is `event`.
+    fn assert_event(&self, event: impl soroban_sdk::Event) {
+        let emitted = self.env.events().all();
+        let mut own = vec![&self.env];
+        for e in emitted.iter().filter(|(id, _, _)| *id == self.contract_id) {
+            own.push_back(e);
+        }
+        let expected = (self.contract_id.clone(), event.topics(&self.env), event.data(&self.env));
+        assert_eq!(own, vec![&self.env, expected]);
+    }
 }
 
 #[test]
-fn release_emits_versioned_lifecycle_event() {
-    let env = Env::default();
-    env.mock_all_auths();
-    let (contract_id, depositor, beneficiary, token_id) = setup(&env);
-    let client = EscrowContractClient::new(&env, &contract_id);
-
-    token::StellarAssetClient::new(&env, &token_id).mint(&depositor, &100);
-    client.create(&depositor, &beneficiary, &token_id, &100, &(env.ledger().sequence() + 10));
-    client.release(&token_id);
-
-    let events = env.events().all();
-    let (_, topics, data) = events.last().unwrap();
-    assert_eq!(topics.get(0).unwrap(), EVENT_VERSION.into_val(&env));
-    assert_eq!(topics.get(1).unwrap(), Symbol::new(&env, "released").into_val(&env));
-    assert_eq!(topics.get(2).unwrap(), beneficiary.clone().into_val(&env));
-    let (amount, state): (i128, EscrowState) = data.into_val(&env);
-    assert_eq!(amount, 100);
-    assert_eq!(state, EscrowState::Released);
+fn create_emits_escrow_created() {
+    let f = arbitrated();
+    f.assert_event(EscrowCreated {
+        creator: f.creator.clone(),
+        beneficiary: f.beneficiary.clone(),
+        asset: f.token.address.clone(),
+        amount: 100,
+        deadline: f.deadline,
+        arbiter: Some(f.arbiter.clone()),
+    });
 }
 
 #[test]
-fn cancel_emits_versioned_lifecycle_event() {
-    let env = Env::default();
-    env.mock_all_auths();
-    let (contract_id, depositor, beneficiary, token_id) = setup(&env);
-    let client = EscrowContractClient::new(&env, &contract_id);
-
-    token::StellarAssetClient::new(&env, &token_id).mint(&depositor, &100);
-    client.create(&depositor, &beneficiary, &token_id, &100, &(env.ledger().sequence() + 10));
-    client.cancel();
-
-    let events = env.events().all();
-    let (_, topics, data) = events.last().unwrap();
-    assert_eq!(topics.get(0).unwrap(), EVENT_VERSION.into_val(&env));
-    assert_eq!(topics.get(1).unwrap(), Symbol::new(&env, "refunded").into_val(&env));
-    assert_eq!(topics.get(2).unwrap(), depositor.clone().into_val(&env));
-    let (amount, state): (i128, EscrowState) = data.into_val(&env);
-    assert_eq!(amount, 100);
-    assert_eq!(state, EscrowState::Cancelled);
+fn release_emits_escrow_released() {
+    let f = arbitrated();
+    f.client.release(&f.token.address);
+    f.assert_event(EscrowReleased { beneficiary: f.beneficiary.clone(), amount: 100 });
 }
 
 #[test]
-fn expire_emits_versioned_lifecycle_event() {
+fn cancel_emits_escrow_refunded_with_reason_cancelled() {
+    let f = arbitrated();
+    f.client.cancel();
+    f.assert_event(EscrowRefunded {
+        creator: f.creator.clone(),
+        amount: 100,
+        reason: symbol_short!("cancelled"),
+    });
+}
+
+#[test]
+fn refund_expired_is_permissionless_and_emits_reason_expired() {
+    let f = arbitrated();
+    f.env.ledger().set_sequence_number(f.deadline);
+    f.env.set_auths(&[]);
+
+    f.client.refund_expired();
+
+    f.assert_event(EscrowRefunded {
+        creator: f.creator.clone(),
+        amount: 100,
+        reason: symbol_short!("expired"),
+    });
+    f.assert_balances(100, 0, 0);
+    assert_eq!(f.client.get().state, EscrowState::Expired);
+}
+
+#[test]
+fn refund_expired_cannot_be_replayed() {
+    let f = arbitrated();
+    f.env.ledger().set_sequence_number(f.deadline + 1);
+    f.client.refund_expired();
+    assert_eq!(f.client.try_refund_expired(), Err(Ok(EscrowError::NotCreated)));
+    f.assert_balances(100, 0, 0);
+}
+
+#[test]
+fn refund_expired_uses_the_extended_deadline() {
+    let f = arbitrated();
+    f.client.extend_deadline(&f.creator, &5);
+    f.env.ledger().set_sequence_number(f.deadline);
+    assert_eq!(f.client.try_refund_expired(), Err(Ok(EscrowError::NotExpired)));
+    f.env.ledger().set_sequence_number(f.deadline + 5);
+    f.client.refund_expired();
+    f.assert_balances(100, 0, 0);
+}
+
+#[test]
+fn arbiter_must_be_a_third_party() {
     let env = Env::default();
     env.mock_all_auths();
-    let (contract_id, depositor, beneficiary, token_id) = setup(&env);
+    let (contract_id, creator, beneficiary, token_id) = setup(&env);
     let client = EscrowContractClient::new(&env, &contract_id);
+    let metadata = String::from_str(&env, "");
 
-    token::StellarAssetClient::new(&env, &token_id).mint(&depositor, &100);
-    client.create(&depositor, &beneficiary, &token_id, &100, &(env.ledger().sequence() + 5));
-    env.ledger().set_sequence_number(env.ledger().sequence() + 5);
-    client.expire();
+    for party in [&creator, &beneficiary] {
+        assert_eq!(
+            client.try_create_with_arbiter(
+                &creator, &beneficiary, &token_id, &100, &10, &metadata, party,
+            ),
+            Err(Ok(EscrowError::InvalidArbiter))
+        );
+    }
+}
 
-    let events = env.events().all();
-    let (_, topics, data) = events.last().unwrap();
-    assert_eq!(topics.get(0).unwrap(), EVENT_VERSION.into_val(&env));
-    assert_eq!(topics.get(1).unwrap(), Symbol::new(&env, "refunded").into_val(&env));
-    assert_eq!(topics.get(2).unwrap(), depositor.clone().into_val(&env));
-    let (amount, state): (i128, EscrowState) = data.into_val(&env);
-    assert_eq!(amount, 100);
-    assert_eq!(state, EscrowState::Expired);
+#[test]
+fn either_party_can_raise_a_dispute() {
+    for by_creator in [true, false] {
+        let f = arbitrated();
+        let caller = if by_creator { &f.creator } else { &f.beneficiary };
+        f.client.raise_dispute(caller);
+
+        f.assert_event(EscrowDisputed {
+            raised_by: caller.clone(),
+            arbiter: f.arbiter.clone(),
+            amount: 100,
+        });
+        let dispute = f.client.get_dispute().unwrap();
+        assert_eq!(dispute.raised_by, *caller);
+        assert_eq!(dispute.arbiter, f.arbiter);
+        assert_eq!(dispute.status, DisputeStatus::Open);
+        assert_eq!(f.client.get().state, EscrowState::Disputed);
+        f.assert_balances(0, 0, 100);
+    }
+}
+
+#[test]
+fn raise_dispute_rejects_unauthorized_callers() {
+    let f = arbitrated();
+    for caller in [&f.arbiter, &Address::generate(&f.env)] {
+        assert_eq!(f.client.try_raise_dispute(caller), Err(Ok(EscrowError::Unauthorized)));
+    }
+
+    // A party named without its signature is rejected too.
+    f.env.set_auths(&[]);
+    assert!(f.client.try_raise_dispute(&f.creator).is_err());
+    assert_eq!(f.client.get().state, EscrowState::Created);
+    assert_eq!(f.client.get_dispute(), None);
+}
+
+#[test]
+fn dispute_window_closes_exactly_at_the_deadline() {
+    let f = arbitrated();
+    f.env.ledger().set_sequence_number(f.deadline);
+    assert_eq!(
+        f.client.try_raise_dispute(&f.beneficiary),
+        Err(Ok(EscrowError::DisputeWindowClosed))
+    );
+
+    f.env.ledger().set_sequence_number(f.deadline - 1);
+    f.client.raise_dispute(&f.beneficiary);
+}
+
+#[test]
+fn dispute_requires_an_arbiter() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (contract_id, creator, beneficiary, token_id) = setup(&env);
+    let client = EscrowContractClient::new(&env, &contract_id);
+    token::StellarAssetClient::new(&env, &token_id).mint(&creator, &100);
+    client.create(&creator, &beneficiary, &token_id, &100, &(env.ledger().sequence() + 10));
+
+    assert_eq!(client.try_raise_dispute(&creator), Err(Ok(EscrowError::NoArbiter)));
+}
+
+#[test]
+fn dispute_freezes_every_other_payout_path() {
+    let f = arbitrated();
+    f.client.raise_dispute(&f.beneficiary);
+
+    assert_eq!(f.client.try_raise_dispute(&f.creator), Err(Ok(EscrowError::DisputeAlreadyOpen)));
+    assert_eq!(f.client.try_release(&f.token.address), Err(Ok(EscrowError::NotCreated)));
+    assert_eq!(f.client.try_cancel(), Err(Ok(EscrowError::NotCreated)));
+    assert_eq!(f.client.try_extend_deadline(&f.creator, &1), Err(Ok(EscrowError::NotCreated)));
+    f.env.ledger().set_sequence_number(f.deadline + 1);
+    assert_eq!(f.client.try_refund_expired(), Err(Ok(EscrowError::NotCreated)));
+    f.assert_balances(0, 0, 100);
+}
+
+#[test]
+fn arbiter_can_release_to_the_beneficiary() {
+    let f = arbitrated();
+    f.client.raise_dispute(&f.creator);
+    // Resolution stays possible after the deadline.
+    f.env.ledger().set_sequence_number(f.deadline + 1);
+    f.client.resolve_dispute(&f.arbiter, &Resolution::Released);
+
+    f.assert_event(EscrowResolved {
+        arbiter: f.arbiter.clone(),
+        recipient: f.beneficiary.clone(),
+        amount: 100,
+        resolution: Resolution::Released,
+    });
+    f.assert_balances(0, 100, 0);
+    let escrow = f.client.get();
+    assert_eq!((escrow.state, escrow.remaining), (EscrowState::Resolved, 0));
+    let dispute = f.client.get_dispute().unwrap();
+    assert_eq!(dispute.status, DisputeStatus::Released);
+    assert_eq!(dispute.resolved_at, Some(f.deadline + 1));
+}
+
+#[test]
+fn arbiter_can_refund_the_creator() {
+    let f = arbitrated();
+    f.client.raise_dispute(&f.beneficiary);
+    f.client.resolve_dispute(&f.arbiter, &Resolution::Refunded);
+
+    f.assert_event(EscrowResolved {
+        arbiter: f.arbiter.clone(),
+        recipient: f.creator.clone(),
+        amount: 100,
+        resolution: Resolution::Refunded,
+    });
+    f.assert_balances(100, 0, 0);
+}
+
+#[test]
+fn resolve_dispute_rejects_unauthorized_callers() {
+    let f = arbitrated();
+    f.client.raise_dispute(&f.creator);
+    for caller in [&f.creator, &f.beneficiary, &Address::generate(&f.env)] {
+        assert_eq!(
+            f.client.try_resolve_dispute(caller, &Resolution::Refunded),
+            Err(Ok(EscrowError::Unauthorized))
+        );
+    }
+
+    f.env.set_auths(&[]);
+    assert!(f.client.try_resolve_dispute(&f.arbiter, &Resolution::Refunded).is_err());
+    assert_eq!(f.client.get().state, EscrowState::Disputed);
+    f.assert_balances(0, 0, 100);
+}
+
+#[test]
+fn resolve_dispute_needs_an_open_dispute_and_runs_once() {
+    let f = arbitrated();
+    let refund = Resolution::Refunded;
+    assert_eq!(
+        f.client.try_resolve_dispute(&f.arbiter, &refund),
+        Err(Ok(EscrowError::DisputeNotOpen))
+    );
+
+    f.client.raise_dispute(&f.creator);
+    f.client.resolve_dispute(&f.arbiter, &Resolution::Released);
+    assert_eq!(
+        f.client.try_resolve_dispute(&f.arbiter, &refund),
+        Err(Ok(EscrowError::DisputeAlreadyResolved))
+    );
+    assert_eq!(f.client.try_raise_dispute(&f.creator), Err(Ok(EscrowError::NotCreated)));
+    f.assert_balances(0, 100, 0);
 }

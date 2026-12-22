@@ -7,6 +7,11 @@ import {
 } from "./workers/scheduler.js";
 import { transactionConfirmationWorker } from "./workers/transactionConfirmation.js";
 import batchPaymentWorker from "./workers/batchPayment.js";
+import {
+  escrowRefundQueue,
+  escrowRefundWorker,
+  registerEscrowRefundJob,
+} from "./workers/escrowRefund.js";
 import { exportQueue, exportWorker } from "./queues/exportQueue.js";
 import UssdService from "./services/UssdService.js";
 
@@ -17,12 +22,14 @@ const workers = [
   transactionConfirmationWorker,
   batchPaymentWorker,
   exportWorker,
+  escrowRefundWorker,
 ].filter(Boolean);
 
 const queues = [
   schedulerQueue,
   notifierQueue,
   exportQueue,
+  escrowRefundQueue,
 ].filter(Boolean);
 
 export const shutdownWorkers = async (timeoutMs = 10000) => {
@@ -45,6 +52,10 @@ export const shutdownWorkers = async (timeoutMs = 10000) => {
     timeout,
   ]);
 };
+
+registerEscrowRefundJob().catch((err) => {
+  console.error("Failed to register the escrow refund job:", err.message);
+});
 
 // Clean up expired USSD sessions every 5 minutes
 setInterval(() => {
