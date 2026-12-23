@@ -9,6 +9,7 @@ import {
   getAllowances,
 } from "../controllers/walletController.js";
 import { require2FA } from "../controllers/authController.js";
+import { requireHighValue2FA } from "../controllers/highValue2FAController.js";
 import { authenticate } from "../middleware/auth.js";
 import { validate, validateParams } from "../middleware/validation.js";
 import { auditLog } from "../middleware/audit.js";
@@ -127,7 +128,7 @@ router.get("/", authenticate, getWalletByUserId);
  *       429:
  *         description: Another transaction already in progress
  */
-router.post("/send-to-tag", authenticate, idempotency, validate(sendToTagSchema), auditLog("wallets"), send_to_tag);
+router.post("/send-to-tag", authenticate, requireHighValue2FA, idempotency, validate(sendToTagSchema), auditLog("wallets"), send_to_tag);
 
 /**
  * @swagger

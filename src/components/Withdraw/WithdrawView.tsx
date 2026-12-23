@@ -13,7 +13,7 @@ import {
 import { formatCurrency, formatCrypto } from "../../utils/amount";
 import { calculateMaxWithdrawable } from "../../utils/withdrawFees";
 import { UserTokenBalance } from "../../interfaces";
-import { apiClient } from "../../utils/api";
+import { apiClient, ApiError } from "../../utils/api";
 import toast from "react-hot-toast";
 
 type WithdrawType = "wallet" | "fiat" | "tag";
@@ -47,6 +47,9 @@ const WithdrawView: React.FC = () => {
   const [amount, setAmount] = useState<string>("");
   const [isProcessing, setIsProcessing] = useState(false);
   const [balances, setBalances] = useState<UserTokenBalance[]>([]);
+  // Set when the backend requires a 2FA code for a high-value transfer.
+  const [twoFactorRequired, setTwoFactorRequired] = useState(false);
+  const [twoFactorCode, setTwoFactorCode] = useState("");
   const [chains, setChains] = useState<ChainOption[]>([]);
   const [selectedChain, setSelectedChain] = useState("");
   const [estimate, setEstimate] = useState<FeeEstimate | null>(null);
@@ -141,6 +144,7 @@ const WithdrawView: React.FC = () => {
   );
 
   const isValidAmount = inputAmount > 0 && inputAmount <= maxAmount;
+  const isTwoFactorReady = !twoFactorRequired || twoFactorCode.trim().length >= 6;
   const isValidRecipient =
     withdrawType === "wallet"
       ? recipientAddress.trim().length > 0
@@ -152,7 +156,7 @@ const WithdrawView: React.FC = () => {
     if (withdrawType === "tag" || withdrawType === "wallet") {
       try {
         const url = withdrawType === "tag" ? "/wallets/send-to-tag" : "/wallets/send-to-wallet"
-        const body = withdrawType === "tag" ? {
+        const transferFields = withdrawType === "tag" ? {
           balance_id: selectedBalance?.id,
           amount: amount,
           receiver_tag: recipientTag,
@@ -161,6 +165,9 @@ const WithdrawView: React.FC = () => {
           amount: amount,
           receiver_address: recipientAddress,
         }
+        const body = twoFactorRequired
+          ? { ...transferFields, twoFactorToken: twoFactorCode.trim() }
+          : transferFields;
         setIsProcessing(true);
         const response = await apiClient.post<DepositByTagAndWalletResponse>(
           url,
@@ -174,11 +181,27 @@ const WithdrawView: React.FC = () => {
           setRecipientAddress("");
           setRecipientTag("");
           setBankAccount("");
+          setTwoFactorRequired(false);
+          setTwoFactorCode("");
         } else {
           toast.error("Deposit failed. Please try again.");
         }
       } catch (error) {
         setIsProcessing(false);
+        const errorCode =
+          error instanceof ApiError
+            ? (error.data as { code?: string } | undefined)?.code
+            : undefined;
+        if (errorCode === "TWO_FACTOR_REQUIRED" || errorCode === "INVALID_TWO_FACTOR_TOKEN") {
+          setTwoFactorRequired(true);
+          if (errorCode === "INVALID_TWO_FACTOR_TOKEN") setTwoFactorCode("");
+          toast.error(
+            errorCode === "INVALID_TWO_FACTOR_TOKEN"
+              ? "Invalid 2FA code. Please try again."
+              : "This transfer is above your high-value limit. Enter your 2FA code to confirm."
+          );
+          return;
+        }
         toast.error(
           error instanceof Error
             ? error.message
@@ -454,12 +477,35 @@ const WithdrawView: React.FC = () => {
           </div>
         </div>
 
+        {/* 2FA Confirmation (high-value transfers) */}
+        {twoFactorRequired && (withdrawType === "tag" || withdrawType === "wallet") && (
+          <div className="bg-white rounded-2xl p-5 border border-amber-300 shadow-sm space-y-3">
+            <label className="flex items-center space-x-2 text-sm font-semibold text-gray-700">
+              <Shield className="w-4 h-4 text-amber-500" />
+              <span>Two-factor code required</span>
+            </label>
+            <p className="text-sm text-gray-500">
+              This transfer is above your high-value limit. Enter the 6-digit code from your authenticator app or a backup code.
+            </p>
+            <input
+              type="text"
+              inputMode="text"
+              autoComplete="one-time-code"
+              value={twoFactorCode}
+              onChange={(e) => setTwoFactorCode(e.target.value)}
+              placeholder="123456"
+              maxLength={32}
+              className="w-full p-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+            />
+          </div>
+        )}
+
         {/* Submit Button */}
         <button
           type="button"
           onClick={handleWithdraw}
-          disabled={!isValidAmount || !isValidRecipient || isProcessing}
-          className={`w-full py-4 px-6 rounded-xl font-semibold transition-all duration-300 ${isValidAmount && isValidRecipient && !isProcessing
+          disabled={!isValidAmount || !isValidRecipient || isProcessing || !isTwoFactorReady}
+          className={`w-full py-4 px-6 rounded-xl font-semibold transition-all duration-300 ${isValidAmount && isValidRecipient && !isProcessing && isTwoFactorReady
             ? "bg-gradient-to-r from-blue-600 to-purple-600 hover:from-blue-700 hover:to-purple-700 text-white shadow-lg hover:shadow-xl transform hover:-translate-y-0.5"
             : "bg-gray-200 text-gray-500 cursor-not-allowed"
             }`}

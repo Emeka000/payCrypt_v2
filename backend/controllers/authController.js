@@ -225,6 +225,29 @@ export const verify2FA = async (req, res) => {
   }
 };
 
+/**
+ * Checks a TOTP code or an unused backup code for a user with 2FA enabled.
+ * A backup code is consumed on success.
+ */
+export const verifyUserTwoFactorToken = async (user, rawToken) => {
+  const token = String(rawToken || "").trim().toUpperCase();
+  if (!token) return false;
+
+  const backupCodes = User.getBackupCodes(user);
+  if (backupCodes.includes(token)) {
+    const remainingCodes = backupCodes.filter((code) => code !== token);
+    await User.updateBackupCodes(user.id, remainingCodes);
+    return true;
+  }
+
+  return speakeasy.totp.verify({
+    secret: user.two_factor_secret,
+    encoding: "base32",
+    token,
+    window: 1,
+  });
+};
+
 export const require2FA = async (req, res, next) => {
   try {
     const user = await User.findById(req.user.id);
@@ -236,27 +259,12 @@ export const require2FA = async (req, res, next) => {
       return next();
     }
 
-    const token = String(req.body?.twoFactorToken || "").trim().toUpperCase();
-    if (!token) {
-      return res.status(403).json({ error: "2FA token required for this action" });
+    if (!String(req.body?.twoFactorToken || "").trim()) {
+      return res.status(403).json({ error: "2FA token required for this action", code: "TWO_FACTOR_REQUIRED" });
     }
 
-    const backupCodes = User.getBackupCodes(user);
-    if (backupCodes.includes(token)) {
-      const remainingCodes = backupCodes.filter((code) => code !== token);
-      await User.updateBackupCodes(user.id, remainingCodes);
-      return next();
-    }
-
-    const verified = speakeasy.totp.verify({
-      secret: user.two_factor_secret,
-      encoding: "base32",
-      token,
-      window: 1,
-    });
-
-    if (!verified) {
-      return res.status(403).json({ error: "Invalid 2FA token" });
+    if (!(await verifyUserTwoFactorToken(user, req.body.twoFactorToken))) {
+      return res.status(403).json({ error: "Invalid 2FA token", code: "INVALID_TWO_FACTOR_TOKEN" });
     }
 
     next();
