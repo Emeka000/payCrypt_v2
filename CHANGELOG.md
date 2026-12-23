@@ -10,8 +10,24 @@ All notable changes to this project will be documented in this file.
   so operator-supplied free text cannot leak secrets on-chain. The schema tag
   moves from `upgrade_v1` to `upgrade_v2`; indexers must decode the digest and
   match the reason out-of-band (issue #1005).
+- **Breaking for event consumers:** `tag_registry` transfer events (`tag_xfer`)
+  now carry a `TagTransferred` map with `schema_version` (starting at `1`)
+  instead of the unversioned tuple `(from, to, tag)`. Topics are unchanged.
+  Update consumers before upgrading the contract; see
+  `contracts/tag_registry/README.md` (issue #1086).
 
 ### Added
+- Daily payment archival: finished payments older than
+  `PAYMENT_ARCHIVE_AFTER_DAYS` (default 90) move their `extra` and `metadata` to
+  `transaction_archives`, while a summary row stays in `transactions` and in
+  every history endpoint. See `backend/docs/payment-archival.md` (issue #1089).
+- Wallet `router_rotated` event with `schema_version`, `old_address`,
+  `new_address`, and `rotated_at`, emitted by rotation and recovery. The indexer
+  stores it as a per-wallet router history (issue #1090).
+- Wallet supported-token allowlist: `set_token_supported`, `is_token_supported`,
+  `withdraw_token`, and `WalletError::UnsupportedToken` (15). The configured
+  token stays supported by default, so existing wallets keep working
+  (issue #1087).
 
 ### Security
 - Circuit breaker inspection and reset endpoints are now restricted to

@@ -1,6 +1,6 @@
 #![no_std]
 
-use soroban_sdk::{contract, contracterror, contractimpl, contracttype, symbol_short, Address, Bytes, Env, Symbol, Vec};
+use soroban_sdk::{contract, contracterror, contractimpl, contracttype, symbol_short, Address, Bytes, Env, String, Vec};
 
 /// Storage keys for the tag registry contract.
 ///
@@ -43,6 +43,31 @@ pub enum RegistryError {
     /// advanced. The operation is rejected rather than reusing a version.
     VersionOverflow = 7,
 }
+
+/// Schema version carried by every [`TagTransferred`] event. Bump it whenever a
+/// field is added, removed, renamed, or changes meaning, and teach the indexer
+/// the new version before deploying. See `README.md` for the version history.
+pub const TAG_TRANSFERRED_SCHEMA_VERSION: u32 = 1;
+
+/// Data payload of the `tag_xfer` event, emitted on every ownership transfer.
+///
+/// `schema_version` describes the shape of this payload. It is unrelated to the
+/// second event topic, which is a per-contract event sequence number.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TagTransferred {
+    /// Always [`TAG_TRANSFERRED_SCHEMA_VERSION`] for events from this build.
+    pub schema_version: u32,
+    /// Owner before the transfer.
+    pub from: Address,
+    /// Owner after the transfer.
+    pub to: Address,
+    /// Canonical tag that changed hands.
+    pub tag: Bytes,
+}
+
+/// Strkey of the all-zero account, which nobody can sign for.
+const ZERO_ACCOUNT: &str = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
 
 /// Bounded reservation period (in ledgers) between a tag release and the
 /// earliest ledger at which it may be re-registered by a new owner.
@@ -91,26 +116,11 @@ fn canonicalize(tag: &Bytes) -> Result<Bytes, RegistryError> {
     Ok(out)
 }
 
-/// Reject the zero address (all-zero bytes) as an invalid owner/wallet.
+/// Reject the zero address (all-zero account key) as an invalid owner/wallet.
 fn require_nonzero(env: &Env, addr: &Address) -> Result<(), RegistryError> {
-    let bytes = addr.to_string();
-    let len = bytes.len();
-    if len == 0 {
+    if addr.to_string() == String::from_str(env, ZERO_ACCOUNT) {
         return Err(RegistryError::InvalidAddress);
     }
-    let mut i: u32 = 0;
-    let mut all_zero = true;
-    while i < len {
-        if bytes.get(i).unwrap() != b'0' {
-            all_zero = false;
-            break;
-        }
-        i += 1;
-    }
-    if all_zero {
-        return Err(RegistryError::InvalidAddress);
-    }
-    let _ = env;
     Ok(())
 }
 
@@ -236,7 +246,12 @@ impl TagRegistry {
         let version = next_version(&env)?;
         env.events().publish(
             (symbol_short!("tag_xfer"), version),
-            (from, to, canonical),
+            TagTransferred {
+                schema_version: TAG_TRANSFERRED_SCHEMA_VERSION,
+                from,
+                to,
+                tag: canonical,
+            },
         );
         Ok(())
     }
@@ -343,122 +358,148 @@ impl TagRegistry {
 
 #[cfg(test)]
 mod test {
+    extern crate std;
+
     use super::*;
-    use soroban_sdk::testutils::{Address as _, Ledger};
-    use soroban_sdk::{Env, IntoVal};
+    use soroban_sdk::testutils::{Address as _, Events, Ledger};
+    use soroban_sdk::{Env, IntoVal, Symbol, TryIntoVal, Val};
 
     fn tag(env: &Env, s: &str) -> Bytes {
         Bytes::from_slice(env, s.as_bytes())
     }
 
+    fn client(env: &Env) -> TagRegistryClient<'_> {
+        TagRegistryClient::new(env, &env.register_contract(None, TagRegistry))
+    }
+
     #[test]
     fn register_succeeds_and_resolves() {
         let env = Env::default();
+        let client = client(&env);
         env.mock_all_auths();
         let owner = Address::generate(&env);
         let t = tag(&env, "alice");
-        TagRegistry::register(env.clone(), owner.clone(), t.clone()).unwrap();
-        assert_eq!(TagRegistry::resolve(env.clone(), t.clone()).unwrap(), owner);
-        assert_eq!(TagRegistry::owner_of(env.clone(), t).unwrap(), owner);
+        client.register(&owner, &t);
+        assert_eq!(client.resolve(&t), owner);
+        assert_eq!(client.owner_of(&t), owner);
     }
 
+    // A failed `require_auth` panics, and the soroban-sdk 20 client turns that
+    // into a process abort on current Rust. These two tests therefore call the
+    // function directly inside the contract frame, where the panic unwinds.
+
     #[test]
+    #[should_panic(expected = "Error(Auth, InvalidAction)")]
     fn register_requires_auth() {
         let env = Env::default();
+        let contract_id = env.register_contract(None, TagRegistry);
         let owner = Address::generate(&env);
-        let t = tag(&env, "alice");
-        let res = TagRegistry::register(env.clone(), owner, t);
-        assert!(res.is_err());
+        env.as_contract(&contract_id, || {
+            let _ = TagRegistry::register(env.clone(), owner, tag(&env, "alice"));
+        });
     }
 
     #[test]
+    #[should_panic(expected = "Error(Auth, InvalidAction)")]
     fn release_requires_owner_auth() {
         let env = Env::default();
         env.mock_all_auths();
+        let contract_id = env.register_contract(None, TagRegistry);
+        let client = TagRegistryClient::new(&env, &contract_id);
         let owner = Address::generate(&env);
         let t = tag(&env, "alice");
-        TagRegistry::register(env.clone(), owner.clone(), t.clone()).unwrap();
-        let res = TagRegistry::release(env.clone(), owner, t);
-        assert!(res.is_err());
+        client.register(&owner, &t);
+        env.set_auths(&[]);
+        env.as_contract(&contract_id, || {
+            let _ = TagRegistry::release(env.clone(), owner, t);
+        });
     }
 
     #[test]
     fn release_then_reregister_blocked_within_window() {
         let env = Env::default();
+        let client = client(&env);
         env.mock_all_auths();
         let owner = Address::generate(&env);
         let other = Address::generate(&env);
         let t = tag(&env, "alice");
-        TagRegistry::register(env.clone(), owner.clone(), t.clone()).unwrap();
-        TagRegistry::release(env.clone(), owner.clone(), t.clone()).unwrap();
+        client.register(&owner, &t);
+        client.release(&owner, &t);
         // Immediately after release the tag is reserved.
-        let res = TagRegistry::register(env.clone(), other.clone(), t.clone());
-        assert_eq!(res, Err(RegistryError::TagReserved));
+        let res = client.try_register(&other, &t);
+        assert_eq!(res, Err(Ok(RegistryError::TagReserved)));
     }
 
     #[test]
     fn reregister_allowed_after_reservation_period() {
         let env = Env::default();
+        let client = client(&env);
         env.mock_all_auths();
         let owner = Address::generate(&env);
         let other = Address::generate(&env);
         let t = tag(&env, "alice");
-        TagRegistry::register(env.clone(), owner.clone(), t.clone()).unwrap();
-        TagRegistry::release(env.clone(), owner.clone(), t.clone()).unwrap();
+        client.register(&owner, &t);
+        client.release(&owner, &t);
         // Advance past the reservation window.
-        env.ledger().set_sequence_number(RESERVATION_PERIOD_LEDGERS + 1);
-        TagRegistry::register(env.clone(), other.clone(), t.clone()).unwrap();
-        assert_eq!(TagRegistry::owner_of(env.clone(), t).unwrap(), other);
+        env.ledger()
+            .with_mut(|l| l.sequence_number = RESERVATION_PERIOD_LEDGERS + 1);
+        client.register(&other, &t);
+        assert_eq!(client.owner_of(&t), other);
     }
 
     #[test]
     fn reregister_allowed_at_exact_boundary() {
         let env = Env::default();
+        let client = client(&env);
         env.mock_all_auths();
         let owner = Address::generate(&env);
         let other = Address::generate(&env);
         let t = tag(&env, "alice");
-        TagRegistry::register(env.clone(), owner.clone(), t.clone()).unwrap();
-        TagRegistry::release(env.clone(), owner.clone(), t.clone()).unwrap();
+        client.register(&owner, &t);
+        client.release(&owner, &t);
         // Exactly at the boundary the reservation has elapsed.
-        env.ledger().set_sequence_number(RESERVATION_PERIOD_LEDGERS);
-        TagRegistry::register(env.clone(), other.clone(), t.clone()).unwrap();
-        assert_eq!(TagRegistry::owner_of(env.clone(), t).unwrap(), other);
+        env.ledger()
+            .with_mut(|l| l.sequence_number = RESERVATION_PERIOD_LEDGERS);
+        client.register(&other, &t);
+        assert_eq!(client.owner_of(&t), other);
     }
 
     #[test]
     fn release_unknown_tag_fails() {
         let env = Env::default();
+        let client = client(&env);
         env.mock_all_auths();
         let owner = Address::generate(&env);
         let t = tag(&env, "ghost");
-        let res = TagRegistry::release(env.clone(), owner, t);
-        assert_eq!(res, Err(RegistryError::TagNotRegistered));
+        let res = client.try_release(&owner, &t);
+        assert_eq!(res, Err(Ok(RegistryError::TagNotRegistered)));
     }
 
     #[test]
     fn release_by_non_owner_fails() {
         let env = Env::default();
+        let client = client(&env);
         env.mock_all_auths();
         let owner = Address::generate(&env);
         let other = Address::generate(&env);
         let t = tag(&env, "alice");
-        TagRegistry::register(env.clone(), owner.clone(), t.clone()).unwrap();
-        let res = TagRegistry::release(env.clone(), other, t);
-        assert_eq!(res, Err(RegistryError::NotTagOwner));
+        client.register(&owner, &t);
+        let res = client.try_release(&other, &t);
+        assert_eq!(res, Err(Ok(RegistryError::NotTagOwner)));
     }
 
     #[test]
     fn release_emits_event_and_clears_owner() {
         let env = Env::default();
+        let client = client(&env);
         env.mock_all_auths();
         let owner = Address::generate(&env);
         let t = tag(&env, "alice");
-        TagRegistry::register(env.clone(), owner.clone(), t.clone()).unwrap();
-        TagRegistry::release(env.clone(), owner.clone(), t.clone()).unwrap();
+        client.register(&owner, &t);
+        client.release(&owner, &t);
         assert_eq!(
-            TagRegistry::owner_of(env.clone(), t.clone()),
-            Err(RegistryError::TagNotRegistered)
+            client.try_owner_of(&t),
+            Err(Ok(RegistryError::TagNotRegistered))
         );
         let _ = IntoVal::<Env, Bytes>::into_val(&t, &env);
     }
@@ -496,6 +537,76 @@ mod test {
         client.register(&owner, &tag(&env, "carol"));
         let res = client.try_transfer(&stranger, &next, &tag(&env, "carol"));
         assert_eq!(res, Err(Ok(RegistryError::NotTagOwner)));
+    }
+
+    /// `(topics, data)` of the last `tag_xfer` event, if any was published.
+    fn last_transfer_event(env: &Env) -> Option<(Vec<Val>, Val)> {
+        let name = symbol_short!("tag_xfer");
+        env.events()
+            .all()
+            .iter()
+            .filter(|(_, topics, _)| {
+                let topic: Result<Symbol, _> = topics.get(0).unwrap().try_into_val(env);
+                topic == Ok(name.clone())
+            })
+            .last()
+            .map(|(_, topics, data)| (topics, data))
+    }
+
+    #[test]
+    fn transfer_emits_versioned_event() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let client = client(&env);
+        let owner = Address::generate(&env);
+        let next = Address::generate(&env);
+        client.register(&owner, &tag(&env, "carol"));
+        client.transfer(&owner, &next, &tag(&env, "Carol"));
+
+        let (topics, data) = last_transfer_event(&env).expect("transfer event");
+        let event: TagTransferred = data.try_into_val(&env).unwrap();
+        assert_eq!(
+            event,
+            TagTransferred {
+                schema_version: 1,
+                from: owner,
+                to: next,
+                tag: tag(&env, "carol"),
+            }
+        );
+        // The second topic stays the event sequence number, not the schema.
+        let sequence: u32 = topics.get(1).unwrap().try_into_val(&env).unwrap();
+        assert_eq!(sequence, 2);
+    }
+
+    #[test]
+    fn every_transfer_carries_the_current_schema_version() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let client = client(&env);
+        let a = Address::generate(&env);
+        let b = Address::generate(&env);
+        client.register(&a, &tag(&env, "carol"));
+        for (from, to) in [(&a, &b), (&b, &a), (&a, &b)] {
+            client.transfer(from, to, &tag(&env, "carol"));
+            let (_, data) = last_transfer_event(&env).unwrap();
+            let event: TagTransferred = data.try_into_val(&env).unwrap();
+            assert_eq!(event.schema_version, TAG_TRANSFERRED_SCHEMA_VERSION);
+        }
+    }
+
+    #[test]
+    fn rejected_transfer_emits_no_event() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let client = client(&env);
+        let owner = Address::generate(&env);
+        let stranger = Address::generate(&env);
+        client.register(&owner, &tag(&env, "carol"));
+        assert!(client
+            .try_transfer(&stranger, &owner, &tag(&env, "carol"))
+            .is_err());
+        assert!(last_transfer_event(&env).is_none());
     }
 
     #[test]
@@ -656,7 +767,7 @@ mod test {
 
     #[test]
     fn all_registry_error_variants_are_unique() {
-        let codes = vec![
+        let codes = std::vec![
             RegistryError::InvalidTag as u32,
             RegistryError::TagAlreadyRegistered as u32,
             RegistryError::TagNotRegistered as u32,

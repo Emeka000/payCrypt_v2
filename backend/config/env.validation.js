@@ -28,6 +28,8 @@ export const envSchema = Joi.object({
   SENTRY_DSN: uri,
   RPC_URL: uri,
   STARKNET_CONTRACT_ADDRESS: Joi.string().pattern(/^0x[0-9a-fA-F]{1,64}$/),
+  PAYMENT_ARCHIVE_AFTER_DAYS: Joi.number().integer().min(1).empty(""),
+  PAYMENT_ARCHIVE_BATCH_SIZE: Joi.number().integer().min(1).empty(""),
   WEBHOOK_SECRET: Joi.string().min(16),
   PUBLIC_BASE_URL: Joi.string().uri({ allowRelative: false }).optional(),
 }).unknown(true);

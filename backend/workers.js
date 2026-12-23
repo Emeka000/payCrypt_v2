@@ -7,6 +7,8 @@ import {
 } from "./workers/scheduler.js";
 import { transactionConfirmationWorker } from "./workers/transactionConfirmation.js";
 import batchPaymentWorker from "./workers/batchPayment.js";
+import { paymentArchivalWorker } from "./workers/paymentArchival.js";
+import { paymentArchivalQueue } from "./queues/paymentArchival.js";
 import { exportQueue, exportWorker } from "./queues/exportQueue.js";
 import UssdService from "./services/UssdService.js";
 
@@ -17,12 +19,14 @@ const workers = [
   transactionConfirmationWorker,
   batchPaymentWorker,
   exportWorker,
+  paymentArchivalWorker,
 ].filter(Boolean);
 
 const queues = [
   schedulerQueue,
   notifierQueue,
   exportQueue,
+  paymentArchivalQueue,
 ].filter(Boolean);
 
 export const shutdownWorkers = async (timeoutMs = 10000) => {

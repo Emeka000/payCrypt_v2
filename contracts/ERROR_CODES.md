@@ -108,6 +108,7 @@ as a module in `lib.rs`, so it is not part of the registry.
 | 12 | `NoRecoveryRouter` |
 | 13 | `RecoveryDelayNotElapsed` |
 | 14 | `Paused` |
+| 15 | `UnsupportedToken` |
 
 `contracts/wallet/src/error.rs` defines a second, incompatible `WalletError` but is
 not declared as a module, so it is not registered.
