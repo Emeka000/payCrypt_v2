@@ -140,6 +140,9 @@ rm -f ./restore.dump ./restore.dump.enc
 - Job failures raise a Sentry alert tagged `worker: database-backup` —
   treat two consecutive failures as an incident (no verified backup for
   >48h on a financial application is not acceptable).
+- For the full environment-loss procedure (RTO/RPO targets, replica promotion,
+  Redis rebuild, indexer backfill, DNS failover), see
+  [`DISASTER_RECOVERY.md`](./DISASTER_RECOVERY.md).
 - **Action required before closing [#393](https://github.com/llinsss/payCrypt_v2/issues/393):**
   this procedure has not yet been executed end-to-end against a staging
   database — do that once staging Postgres/S3 credentials are available,
