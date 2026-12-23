@@ -1,0 +1,77 @@
+name: Contract Hot-Path Benchmarks
+
+# Runs `benches/contract_hot_paths.rs` on every push and pull request to master,
+# stores the results as an artifact, and fails when any hot path regresses by
+# more than 20% against the most recent successful master run (issue #1152).
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: contract-bench-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bench:
+    name: cargo bench (contract hot paths)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run contract hot-path benchmarks
+        run: cargo bench --bench contract_hot_paths | tee bench-output.txt
+
+      - name: Upload benchmark results
+        uses: actions/upload-artifact@v4
+        with:
+          name: contract-hot-paths-bench
+          path: bench-output.txt
+          retention-days: 90
+
+      - name: Download previous master baseline
+        id: baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run_id=$(gh run list \
+            --repo "$GITHUB_REPOSITORY" \
+            --workflow contract-bench.yml \
+            --branch master \
+            --event push \
+            --status success \
+            --limit 1 \
+            --json databaseId \
+            --jq '.[0].databaseId')
+          if [ -z "$run_id" ] || [ "$run_id" = "null" ]; then
+            echo "No successful master benchmark run yet; comparison will be skipped."
+            exit 0
+          fi
+          mkdir -p baseline
+          gh run download "$run_id" \
+            --repo "$GITHUB_REPOSITORY" \
+            --name contract-hot-paths-bench \
+            --dir baseline
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+
+      - name: Compare against previous master run
+        run: |
+          if [ ! -f baseline/bench-output.txt ]; then
+            echo "No baseline artifact available; skipping regression check."
+            exit 0
+          fi
+          bash scripts/bench-compare.sh baseline/bench-output.txt bench-output.txt 20

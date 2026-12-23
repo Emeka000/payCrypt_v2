@@ -23,6 +23,14 @@ overflow-checks = true
 lto = true
 codegen-units = 1
 
+# Contract hot-path benchmarks (issue #1152).
+# `harness = false` because the bench defines its own `main` and prints
+# machine-readable `bench <name> ... <ns> ns/iter` lines that CI compares
+# against the previous master run via `scripts/bench-compare.sh`.
+[[bench]]
+name = "contract_hot_paths"
+harness = false
+
 # Release validation for all Rust contract WASM files (issue #1010).
 # `cargo run --bin release-validate` checks that every expected contract
 # artifact exists, validates its contract spec, and fails with actionable
