@@ -102,6 +102,53 @@ docker run \
 
 ---
 
+## Pre-Deploy Migration Dry-Run
+
+Before any production deploy with `MIGRATE_ON_START=prod`, rehearse the migration against a copy of production data:
+
+1. Take a backup of production and restore it into a throwaway database (never the live one):
+   ```bash
+   pg_dump -U $DB_USER -h $DB_HOST $DB_NAME > backup_prod_$(date +%Y%m%d_%H%M%S).sql
+   createdb -U $DB_USER -h $DB_HOST paycrypt_dryrun
+   psql -U $DB_USER -h $DB_HOST paycrypt_dryrun < backup_prod_<timestamp>.sql
+   ```
+2. Using the same image that will be deployed, run the pending migrations, roll them back, and re-apply them against `paycrypt_dryrun`:
+   ```bash
+   docker run --rm -e NODE_ENV=production -e DB_HOST=... -e DB_PORT=5432 \
+     -e DB_NAME=paycrypt_dryrun -e DB_USER=... -e DB_PASSWORD=... -e JWT_SECRET=... \
+     paycrypt-backend:latest npm run migrate:status
+
+   docker run ... paycrypt-backend:latest npm run migrate
+   docker run ... paycrypt-backend:latest npm run migrate:rollback
+   docker run ... paycrypt-backend:latest npm run migrate
+   ```
+3. Every step must exit 0. A failure in `migrate:rollback` means the migration cannot be reverted and is a blocker for the deploy.
+4. Drop `paycrypt_dryrun` once the dry-run passes.
+
+> Knex has no built-in dry-run flag. The steps above are the closest equivalent: they execute the real migrations on real data before production does.
+
+---
+
+## Rollback Procedure
+
+Use this when a deployed migration must be reverted. The full reference (including the migration inventory and audit log) is in [Rollback Guide](./docs/ROLLBACK_GUIDE.md).
+
+1. **Stop writes if the migration is destructive to live data.** Scale the backend down or enable maintenance mode first.
+2. **Back up the database** (see step 1 of the dry-run above). `down()` functions drop tables and columns, and that data is not recoverable from the rollback itself.
+3. **Check what will be reverted.** Knex rolls back the most recent batch:
+   ```bash
+   docker run ... paycrypt-backend:latest npm run migrate:status
+   ```
+4. **Roll back one batch:**
+   ```bash
+   docker run ... paycrypt-backend:latest npm run migrate:rollback
+   ```
+   `npm run migrate:rollback:all` reverts every migration. Do not use it in production.
+5. **Deploy the previous image tag** that matches the schema you rolled back to. Old code must not run against a newer schema, and new code must not run against an older one.
+6. **Verify:** `migrate:status` shows the expected pending migrations, `GET /api/health` returns OK, and the `migration_audit_log` table records the rollback.
+
+---
+
 ## Environment Variables
 
 ### Startup Control
