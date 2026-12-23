@@ -1,4 +1,5 @@
 import AuditLog from "../models/AuditLog.js";
+import { sanitizeBody as redactNestedBody } from "../utils/redactor.js";
 
 /**
  * Fields to strip from audit log details to prevent sensitive data leaks
@@ -31,7 +32,9 @@ const METHOD_ACTION_MAP = {
 function sanitizeBody(body) {
   if (!body || typeof body !== "object") return null;
 
-  const sanitized = { ...body };
+  // Nested PII (email, phone, address, account numbers) is redacted by the shared
+  // redactor, since audit details are persisted to audit_logs with a 90-day retention.
+  const sanitized = redactNestedBody(body);
   for (const field of SENSITIVE_FIELDS) {
     if (sanitized[field]) {
       sanitized[field] = "[REDACTED]";

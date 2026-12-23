@@ -1,12 +1,12 @@
-import { sanitizeHeaders, resolveBodyForLog } from './redactor.js';
+import { sanitizeHeaders, sanitizeBody, sanitizeUrl, resolveBodyForLog } from './redactor.js';
 
 function reqSerializer(req) {
   return {
     method: req.method,
-    url: req.originalUrl || req.url,
+    url: sanitizeUrl(req.originalUrl || req.url),
     path: req.path,
     headers: sanitizeHeaders(req.headers),
-    query: req.query,
+    query: sanitizeBody(req.query),
     body: resolveBodyForLog(req),
     ip: req.ip || req.connection?.remoteAddress,
     correlationId: req.correlationId,

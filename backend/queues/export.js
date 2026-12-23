@@ -90,7 +90,7 @@ async function sendExportNotification(email, format, downloadUrl, recordCount) {
   try {
     const user = await db("users").where({ email }).first();
     if (!user) {
-      logger.warn(`User not found for email: ${email}`);
+      logger.warn("Export notification skipped: no user matches the recipient address");
       return false;
     }
 

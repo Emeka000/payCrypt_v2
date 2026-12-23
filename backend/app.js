@@ -32,7 +32,7 @@ import { versionDetection } from "./middleware/apiVersion.js";
 import { correlationId } from "./middleware/correlationId.js";
 import { requestLogger } from "./middleware/requestLogger.js";
 import logger, { stream } from "./utils/logger.js";
-import { sanitizeBody as sanitizeSensitiveBody } from "./utils/redactor.js";
+import { sanitizeBody as sanitizeSensitiveBody, sanitizeUrl } from "./utils/redactor.js";
 import {
   sanitizeRequest,
   detectSqlInjection,
@@ -172,10 +172,10 @@ app.use((req, res, next) => {
   Sentry.withIsolationScope((scope) => {
     scope.setContext("request_body", sanitizeSensitiveBody(req.body || {}));
     scope.setContext("request_query", sanitizeSensitiveBody(req.query || {}));
+    // No client IP here: it is personal data and is not needed for error triage.
     scope.setContext("request_meta", {
       method: req.method,
-      url: req.originalUrl,
-      ip: req.ip,
+      url: sanitizeUrl(req.originalUrl),
     });
     next();
   });

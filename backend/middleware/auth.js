@@ -43,7 +43,8 @@ export const authenticate = async (req, res, next) => {
       return res.status(401).json({ error: "Invalid token" });
     }
     req.user = user;
-    Sentry.setUser({ id: user.id, username: user.username, email: user.email });
+    // Id only: email/username are PII and must not leave the process via Sentry.
+    Sentry.setUser({ id: user.id });
     next();
   } catch (error) {
     res.status(401).json({ error: "Invalid token" });
