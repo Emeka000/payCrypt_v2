@@ -304,9 +304,9 @@ const AnalyticsService = {
 
     let query = db("transactions")
       .select(
-        db.raw("COALESCE(SUM(usd_value), 0) as total_volume"),
+        db.raw("COALESCE(SUM(usd_value) FILTER (WHERE status = 'completed'), 0) as total_volume"),
         db.raw("COUNT(id) as total_transactions"),
-        db.raw("COALESCE(AVG(usd_value), 0) as average_value"),
+        db.raw("COALESCE(AVG(usd_value) FILTER (WHERE status = 'completed'), 0) as average_value"),
         db.raw("COUNT(id) FILTER (WHERE status = 'completed') as completed_count"),
         db.raw("COUNT(id) FILTER (WHERE status = 'pending') as pending_count"),
         db.raw("COUNT(id) FILTER (WHERE status = 'failed') as failed_count")
