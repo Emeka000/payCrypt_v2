@@ -446,7 +446,7 @@ async update(id, transactionData, trx = null) {
   },
 
   async getForExport(userId, options = {}) {
-    const { from = null, to = null, status = null, chain = null, token = null } = options;
+    const { from = null, to = null, status = null, chain = null, token = null, limit = null } = options;
 
     let query = db("transactions")
       .select(
@@ -475,6 +475,7 @@ async update(id, transactionData, trx = null) {
         qb.where("tokens.symbol", "ilike", token).orWhere("tokens.name", "ilike", token)
       );
     }
+    if (limit) query = query.limit(limit);
 
     return await query;
   },

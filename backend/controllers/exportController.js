@@ -43,8 +43,8 @@ export const exportTransactions = async (req, res) => {
       return res.status(202).json(result.body);
     }
 
-    if (result.statusCode === 400) {
-      return res.status(400).json(result.body);
+    if (result.statusCode >= 400) {
+      return res.status(result.statusCode).json(result.body);
     }
 
     res.setHeader("Content-Type", result.contentType);
