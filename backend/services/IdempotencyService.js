@@ -33,12 +33,18 @@ class IdempotencyService {
      * @param {Object} response - The response body to cache
      * @param {number} [ttl=86400] - TTL in seconds (default 24h)
      */
-    async saveResponse(key, response, ttl = parseInt(process.env.IDEMPOTENCY_TTL) || 86400) {
+    async saveResponse(
+        key,
+        response,
+        ttl = parseInt(process.env.IDEMPOTENCY_TTL) || 86400,
+        statusCode = 200
+    ) {
         const fullKey = buildIdempotencyKey(key);
         try {
             await redis.set(fullKey, JSON.stringify({
                 status: 'completed',
                 response,
+                statusCode,
                 timestamp: new Date().toISOString()
             }), {
                 EX: ttl

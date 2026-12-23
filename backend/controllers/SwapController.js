@@ -42,6 +42,7 @@ export const handleSwap = async (req, res) => {
       toToken: req.body.toToken,
       amount: req.body.amount,
       chainId: req.body.chainId,
+      maxSlippageBps: req.body.maxSlippageBps,
       slippageBps: req.body.slippageBps,
       slippagePercent: req.body.slippagePercent,
     });

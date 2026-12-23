@@ -6,6 +6,7 @@ import ProtectedRoute from "./components/ProtectedRoute";
 import PublicRoute from "./components/PublicRoute";
 import LoadingSpinner from "./components/LoadingSpinner";
 import { useWebSocket } from "./hooks/useWebSocket";
+import ConnectionStatusBanner from "./components/ConnectionStatusBanner";
 import { resolveWebSocketUrl } from "./utils/wsUrl";
 import { Toaster } from "react-hot-toast";
 
@@ -162,6 +163,7 @@ const PrivateLayout: React.FC = () => {
           <Header isAdmin={isAdmin} onMenuClick={() => setSidebarOpen(true)} />
 
           <main className="flex-1 overflow-y-auto mt-[80px] z-0">
+            <ConnectionStatusBanner connectionState={connectionState} />
             {isConnected && (
               <div className="bg-emerald-50 border-b border-emerald-200 px-4 lg:px-6 py-2">
                 <div className="flex items-center space-x-2 text-sm text-emerald-700">

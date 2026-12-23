@@ -21,6 +21,21 @@ app.post('/test-error', mockAuth, idempotency, (req, res) => {
     res.status(500).json({ error: 'internal error' });
 });
 
+let partialBatchCalls = 0;
+app.post('/test-partial-batch', mockAuth, idempotency, (req, res) => {
+    partialBatchCalls += 1;
+    res.status(207).json({
+        success: false,
+        status: 'partial',
+        results: [
+            { index: 0, status: 'completed' },
+            { index: 1, status: 'failed' }
+        ],
+        succeededCount: 1,
+        failedCount: 1
+    });
+});
+
 describe('Idempotency Middleware Integration', () => {
     beforeEach(() => {
         jest.clearAllMocks();
@@ -36,6 +51,16 @@ describe('Idempotency Middleware Integration', () => {
 
         expect(response.status).toBe(400);
         expect(response.body.error).toBe('Idempotency key required');
+    });
+
+    it('should reject idempotency keys longer than 255 characters', async () => {
+        const response = await request(app)
+            .post('/test-idempotency')
+            .set('X-Idempotency-Key', 'x'.repeat(256))
+            .send({});
+
+        expect(response.status).toBe(400);
+        expect(response.body.error).toBe('Invalid idempotency key');
     });
 
     it('should proceed and cache response if key is new', async () => {
@@ -111,5 +136,32 @@ describe('Idempotency Middleware Integration', () => {
         expect(response.status).toBe(500);
         await new Promise(resolve => setTimeout(resolve, 50));
         expect(IdempotencyService.deleteRecord).toHaveBeenCalledWith('error-key');
+    });
+
+    it('replays a partial batch response without processing the batch again', async () => {
+        partialBatchCalls = 0;
+        let cachedRecord = null;
+        jest.spyOn(IdempotencyService, 'getRecord').mockImplementation(async () => cachedRecord);
+        jest.spyOn(IdempotencyService, 'setLock').mockResolvedValue(true);
+        jest.spyOn(IdempotencyService, 'saveResponse').mockImplementation(
+            async (key, response, _ttl, statusCode) => {
+                cachedRecord = { status: 'completed', response, statusCode };
+            }
+        );
+
+        const firstResponse = await request(app)
+            .post('/test-partial-batch')
+            .set('X-Idempotency-Key', 'partial-batch-retry')
+            .send({ payments: [{ amount: 10 }, { amount: 20 }] });
+
+        const retryResponse = await request(app)
+            .post('/test-partial-batch')
+            .set('X-Idempotency-Key', 'partial-batch-retry')
+            .send({ payments: [{ amount: 10 }, { amount: 20 }] });
+
+        expect(firstResponse.status).toBe(207);
+        expect(retryResponse.status).toBe(207);
+        expect(retryResponse.body).toEqual(firstResponse.body);
+        expect(partialBatchCalls).toBe(1);
     });
 });

@@ -81,6 +81,7 @@ const quoteResponse = (quote) => ({
   minAmountOut: quote.minAmountOut,
   exchangeRate: quote.exchangeRate,
   slippageBps: quote.slippageBps,
+  maxSlippageBps: quote.slippageBps,
   priceImpactBps: quote.priceImpactBps,
   provider: quote.provider,
   route: quote.route,
@@ -106,11 +107,24 @@ export class SwapService {
     this.quotes = new Map();
   }
 
-  async createQuote({ userId, fromToken, toToken, amount, chainId, slippageBps, slippagePercent }) {
+  async createQuote({
+    userId,
+    fromToken,
+    toToken,
+    amount,
+    chainId,
+    maxSlippageBps,
+    slippageBps,
+    slippagePercent,
+  }) {
     this.pruneExpiredQuotes();
 
     const inputAmount = toBigNumber(amount);
-    const computedSlippageBps = this.normalizeSlippage(slippageBps, slippagePercent);
+    const computedSlippageBps = this.normalizeSlippage(
+      maxSlippageBps,
+      slippageBps,
+      slippagePercent,
+    );
 
     const [chain, from, to] = await Promise.all([
       this.resolveChain(chainId),
@@ -172,7 +186,15 @@ export class SwapService {
 
     try {
       const execution = await this.executeWithProvider(quote);
-      const result = await this.applyLedgerSwap({ quote, execution, idempotencyKey });
+      const actualAmountOut = this.validateExecutionSlippage(
+        quote,
+        execution.amountOut,
+      );
+      const result = await this.applyLedgerSwap({
+        quote,
+        execution: { ...execution, amountOut: actualAmountOut },
+        idempotencyKey,
+      });
 
       quote.used = true;
       this.quotes.delete(quote.quoteId);
@@ -188,7 +210,7 @@ export class SwapService {
         from_token: quote.fromToken.symbol,
         to_token: quote.toToken.symbol,
         amount_in: quote.amountIn,
-        amount_out: quote.amountOut,
+        amount_out: actualAmountOut,
         min_amount_out: quote.minAmountOut,
       }, userId);
 
@@ -197,6 +219,7 @@ export class SwapService {
         transaction: result.transaction,
         txHash: result.txHash,
         provider: result.provider,
+        amountOut: actualAmountOut,
         status: "completed",
       };
     } catch (error) {
@@ -216,14 +239,57 @@ export class SwapService {
     }
   }
 
-  normalizeSlippage(slippageBps, slippagePercent) {
-    if (slippageBps !== undefined && slippageBps !== null) {
-      return Number(slippageBps);
+  normalizeSlippage(maxSlippageBps, slippageBps, slippagePercent) {
+    let value = DEFAULT_SLIPPAGE_BPS;
+    if (maxSlippageBps !== undefined && maxSlippageBps !== null) {
+      value = Number(maxSlippageBps);
+    } else if (slippageBps !== undefined && slippageBps !== null) {
+      value = Number(slippageBps);
+    } else if (slippagePercent !== undefined && slippagePercent !== null) {
+      value = Math.round(Number(slippagePercent) * 100);
     }
-    if (slippagePercent !== undefined && slippagePercent !== null) {
-      return Math.round(Number(slippagePercent) * 100);
+
+    if (!Number.isInteger(value) || value < 0 || value > 5000) {
+      throw new SwapError(
+        "maxSlippageBps must be an integer between 0 and 5000",
+        400,
+        "INVALID_SLIPPAGE",
+      );
     }
-    return DEFAULT_SLIPPAGE_BPS;
+    return value;
+  }
+
+  validateExecutionSlippage(quote, actualAmountOut) {
+    if (actualAmountOut === undefined || actualAmountOut === null) {
+      throw new SwapError(
+        "Swap provider did not return the executed output amount; slippage could not be verified",
+        502,
+        "SLIPPAGE_UNVERIFIED",
+      );
+    }
+
+    const actual = new BigNumber(actualAmountOut);
+    const minimum = new BigNumber(quote.minAmountOut);
+    if (!actual.isFinite() || !actual.isPositive()) {
+      throw new SwapError(
+        "Swap provider returned an invalid executed output amount",
+        502,
+        "SLIPPAGE_UNVERIFIED",
+      );
+    }
+    if (actual.lt(minimum)) {
+      throw new SwapError(
+        `Swap reverted: executed output ${actual.toFixed()} is below the minimum ${minimum.toFixed()} for ${quote.slippageBps} bps slippage`,
+        409,
+        "SLIPPAGE_EXCEEDED",
+        {
+          maxSlippageBps: quote.slippageBps,
+          minAmountOut: minimum.toFixed(),
+          actualAmountOut: actual.toFixed(),
+        },
+      );
+    }
+    return normalizeDecimal(actual);
   }
 
   pruneExpiredQuotes() {
@@ -379,9 +445,16 @@ export class SwapService {
 
       const data = response.data?.data || response.data;
       const amountOut = toBigNumber(data.amountOut || data.toAmount || data.outputAmount, "amountOut");
-      const minAmountOut = data.minAmountOut
+      const userMinAmountOut = amountOut
+        .multipliedBy(10_000 - payload.slippageBps)
+        .dividedBy(10_000);
+      const providerMinAmountOut = data.minAmountOut
         ? toBigNumber(data.minAmountOut, "minAmountOut")
-        : amountOut.multipliedBy(10_000 - payload.slippageBps).dividedBy(10_000);
+        : userMinAmountOut;
+      const minAmountOut = BigNumber.maximum(
+        userMinAmountOut,
+        providerMinAmountOut,
+      );
 
       return {
         amountOut,
@@ -417,6 +490,7 @@ export class SwapService {
     return {
       provider: "internal-ledger",
       txHash: `ledger_${crypto.randomUUID()}`,
+      amountOut: quote.amountOut,
       raw: { mode: "ledger" },
     };
   }
@@ -460,16 +534,32 @@ export class SwapService {
       const result = await autoswappr.executeSwap(
         this.resolveAutoswapAddress(quote.fromToken),
         this.resolveAutoswapAddress(quote.toToken),
-        { amount: quote.amountIn },
+        {
+          amount: quote.amountIn,
+          minAmountOut: quote.minAmountOut,
+          slippageBps: quote.slippageBps,
+        },
       );
 
       const txHash = result?.result?.transaction_hash || result?.result?.transactionHash;
+      const amountOut =
+        result?.result?.amountOut ??
+        result?.result?.amount_out ??
+        result?.result?.outputAmount;
       return {
         provider: "autoswap-sdk",
         txHash: txHash || `autoswap_${crypto.randomUUID()}`,
+        amountOut,
         raw: result,
       };
     } catch (error) {
+      if (/slippage|minimum output/i.test(error.message)) {
+        throw new SwapError(
+          `Swap reverted because the slippage limit was exceeded: ${error.message}`,
+          409,
+          "SLIPPAGE_EXCEEDED",
+        );
+      }
       throw new SwapError(`Autoswap execution failed: ${error.message}`, 502, "AUTOSWAP_FAILED");
     }
   }
@@ -488,6 +578,7 @@ export class SwapService {
             toToken: quote.toToken,
             amount: new BigNumber(quote.amountIn),
             slippageBps: quote.slippageBps,
+            minAmountOut: quote.minAmountOut,
             userId: quote.userId,
           }),
         },
@@ -497,14 +588,35 @@ export class SwapService {
       return {
         provider: data.provider || "dex-aggregator",
         txHash: data.txHash || data.transactionHash || data.hash,
+        amountOut:
+          data.amountOut ??
+          data.toAmount ??
+          data.outputAmount ??
+          data.amount_out,
         raw: data,
       };
     } catch (error) {
+      const providerMessage = error.response?.data?.error || error.message;
+      if (/slippage|minimum output/i.test(providerMessage)) {
+        throw new SwapError(
+          `Swap reverted because the slippage limit was exceeded: ${providerMessage}`,
+          409,
+          "SLIPPAGE_EXCEEDED",
+        );
+      }
       throw new SwapError(`Swap execution provider unavailable: ${error.message}`, 503, "SWAP_PROVIDER_UNAVAILABLE");
     }
   }
 
-  toProviderPayload({ chain, fromToken, toToken, amount, slippageBps, userId }) {
+  toProviderPayload({
+    chain,
+    fromToken,
+    toToken,
+    amount,
+    slippageBps,
+    minAmountOut,
+    userId,
+  }) {
     return {
       userId,
       chainId: chain.input,
@@ -523,6 +635,8 @@ export class SwapService {
       },
       amount: amount.toFixed(),
       slippageBps,
+      maxSlippageBps: slippageBps,
+      ...(minAmountOut !== undefined && { minAmountOut }),
     };
   }
 
@@ -539,7 +653,7 @@ export class SwapService {
 
   async applyLedgerSwap({ quote, execution, idempotencyKey }) {
     const amountIn = new BigNumber(quote.amountIn);
-    const amountOut = new BigNumber(quote.amountOut);
+    const amountOut = new BigNumber(execution.amountOut);
 
     if (!amountIn.isPositive() || !amountOut.isPositive()) {
       throw new SwapError("Invalid quote amount", 400, "INVALID_QUOTE_AMOUNT");
@@ -615,7 +729,7 @@ export class SwapService {
         timestamp: nowIso(),
         from_address: quote.fromToken.symbol,
         to_address: quote.toToken.symbol,
-        description: `Swap ${quote.amountIn} ${quote.fromToken.symbol} to ${quote.amountOut} ${quote.toToken.symbol}`,
+        description: `Swap ${quote.amountIn} ${quote.fromToken.symbol} to ${amountOut.toFixed()} ${quote.toToken.symbol}`,
         metadata: {
           quoteId: quote.quoteId,
           provider: execution.provider,
@@ -623,7 +737,7 @@ export class SwapService {
           fromToken: quote.fromToken.symbol,
           toToken: quote.toToken.symbol,
           amountIn: quote.amountIn,
-          amountOut: quote.amountOut,
+          amountOut: amountOut.toFixed(),
           minAmountOut: quote.minAmountOut,
           slippageBps: quote.slippageBps,
           execution: execution.raw || null,

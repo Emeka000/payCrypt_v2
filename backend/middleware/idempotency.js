@@ -4,12 +4,21 @@ import IdempotencyService from '../services/IdempotencyService.js';
  * Middleware to enforce idempotency for critical transactions
  */
 export const idempotency = async (req, res, next) => {
-    const idempotencyKey = req.headers['x-idempotency-key'] || req.headers['idempotency-key'];
+    const rawIdempotencyKey =
+        req.headers['x-idempotency-key'] || req.headers['idempotency-key'];
+    const idempotencyKey =
+        typeof rawIdempotencyKey === 'string' ? rawIdempotencyKey.trim() : '';
 
     if (!idempotencyKey) {
         return res.status(400).json({
             error: 'Idempotency key required',
             message: 'Critical transactions require an X-Idempotency-Key header.'
+        });
+    }
+    if (idempotencyKey.length > 255) {
+        return res.status(400).json({
+            error: 'Invalid idempotency key',
+            message: 'Idempotency keys must not exceed 255 characters.',
         });
     }
 
@@ -27,7 +36,7 @@ export const idempotency = async (req, res, next) => {
 
             if (record.status === 'completed') {
                 // Return cached response
-                return res.status(200).json(record.response);
+                return res.status(record.statusCode || 200).json(record.response);
             }
         }
 
@@ -47,7 +56,12 @@ export const idempotency = async (req, res, next) => {
             // Actually, standard idempotency caches the response regardless if it's "finished"
             // But usually we only want to cache 2xx and 4xx.
             if (res.statusCode < 500) {
-                IdempotencyService.saveResponse(idempotencyKey, data).catch(err => {
+                IdempotencyService.saveResponse(
+                    idempotencyKey,
+                    data,
+                    undefined,
+                    res.statusCode
+                ).catch(err => {
                     console.error('Failed to cache idempotent response:', err);
                 });
             } else {

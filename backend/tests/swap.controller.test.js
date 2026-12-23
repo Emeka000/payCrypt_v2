@@ -55,6 +55,7 @@ describe("SwapController", () => {
       toToken: "BASE",
       amount: "10",
       chainId: "STRK",
+      maxSlippageBps: undefined,
       slippageBps: 50,
     });
     const res = mockResponse();

@@ -263,6 +263,30 @@ For a 100 XLM payment:
 - Total fee: 0.10001 XLM
 - Total cost: 100.10001 XLM
 
+## Batch Payment Failure Strategy
+
+Batch requests support two explicit strategies through the `atomic` field:
+
+- **Atomic (`atomic: true`, the default):** all payment items must validate and
+  the complete batch is submitted as one Stellar transaction. If an item fails
+  validation or the network submission fails, the transaction is not committed
+  and the batch is reported as failed; no item is intentionally submitted on
+  its own.
+- **Best effort (`atomic: false`):** each valid item is submitted separately.
+  Processing continues after an individual payment fails. The response is
+  HTTP `207` when some items succeed and others fail, with a top-level
+  `status: "partial"`, per-item `results`, `succeededCount`, and `failedCount`.
+  Each result carries its input `index` and a `status` of `completed` or
+  `failed`. A fully successful batch returns `status: "success"`; a batch with
+  no successful items returns `status: "failed"`.
+
+The endpoint requires an `X-Idempotency-Key` header. Retrying a request with
+the same key replays the original response, including partial per-item results
+and its HTTP status, rather than submitting the payments again. Use the same
+key for a retry of the same logical batch; use a new key for a new batch.
+Batches with more than 20 items are queued, so the first response acknowledges
+the queued batch and its status can be polled with `GET /api/batches/:id`.
+
 ## Validation Rules
 
 ### Tag Format
@@ -521,7 +545,7 @@ const PAYMENT_CONFIG = {
 
 ## Future Enhancements
 
-1. **Batch Payments**: Process multiple payments in single transaction
+1. **Batch Reconciliation**: Export and reconcile per-item batch outcomes
 2. **Payment Scheduling**: Schedule payments for future dates
 3. **Recurring Payments**: Set up recurring payment schedules
 4. **Payment Webhooks**: Notify external systems of payment status
