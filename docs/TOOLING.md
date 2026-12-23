@@ -37,6 +37,43 @@ values and fails with the expected vs. actual version on any mismatch:
 bash scripts/check-versions.sh
 ```
 
+## Solidity contracts (Foundry)
+
+The EVM contracts in `contracts/solidity_contract/` are built and tested with
+Foundry. Config lives in `contracts/solidity_contract/foundry.toml`; tests live in
+`contracts/solidity_contract/test/`. Fuzz runs default to 1000 and invariant runs
+to 100 (depth 15).
+
+Clone the dependency submodules before the first build or test:
+
+```bash
+git submodule update --init --recursive contracts/solidity_contract/lib/forge-std contracts/solidity_contract/lib/openzeppelin-contracts
+```
+
+Run the suite from the contract directory:
+
+```bash
+cd contracts/solidity_contract
+forge build                  # compile
+forge test -vvv              # unit, fuzz and invariant tests
+forge test --match-path test/TaggedEscrow.t.sol   # single file
+forge coverage               # line/branch coverage report
+forge fmt --check            # formatting check
+```
+
+Test naming follows Foundry conventions: `test_*` for unit tests, `testFuzz_*`
+for fuzz tests (arguments are randomized), and `invariant_*` for invariant tests
+(checked after random sequences of calls). Fund-conservation invariants
+(total deposited = total withdrawn + fees + balance) belong in `invariant_*` tests.
+
+### Security audit gate
+
+No Solidity contract may be deployed to mainnet until an external security audit
+has been completed and its findings are resolved or explicitly accepted. Record
+the auditor, scope (commit hash), report link, and open findings in
+`contractAddress.md` or the release record before deploying. Testnet deployments
+are not gated on the audit.
+
 ## CI
 
 CI runs `bash scripts/check-versions.sh` before building so an outdated runner
