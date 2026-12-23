@@ -6,7 +6,8 @@ import {
   updateToken,
   deleteToken,
 } from "../controllers/tokenController.js";
-import { authenticate, requireAdmin } from "../middleware/auth.js";
+import { authenticate } from "../middleware/auth.js";
+import { requirePermission, PERMISSIONS } from "../middleware/permissions.js";
 import { publicCache, invalidateCache } from "../middleware/cacheControl.js";
 import validate from "../middleware/validate.js";
 import { paginationSchema } from "../validators/paginationValidator.js";
@@ -61,7 +62,7 @@ const router = express.Router();
  *       403:
  *         description: Admin access required
  */
-router.post("/", authenticate, requireAdmin, validate(createTokenSchema), invalidateCache("tokens"), createToken);
+router.post("/", authenticate, requirePermission(PERMISSIONS.TOKENS_WRITE), validate(createTokenSchema), invalidateCache("tokens"), createToken);
 router.get("/", validate(paginationSchema, "query"), publicCache(3600), getTokens);
 
 /**
@@ -121,7 +122,7 @@ router.get("/", validate(paginationSchema, "query"), publicCache(3600), getToken
  *         description: Admin access required
  */
 router.get("/:id", getTokenById);
-router.put("/:id", authenticate, requireAdmin, validate(updateTokenSchema), invalidateCache("tokens"), updateToken);
-router.delete("/:id", authenticate, requireAdmin, invalidateCache("tokens"), deleteToken);
+router.put("/:id", authenticate, requirePermission(PERMISSIONS.TOKENS_WRITE), validate(updateTokenSchema), invalidateCache("tokens"), updateToken);
+router.delete("/:id", authenticate, requirePermission(PERMISSIONS.TOKENS_WRITE), invalidateCache("tokens"), deleteToken);
 
 export default router;
