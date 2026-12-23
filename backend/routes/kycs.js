@@ -8,6 +8,7 @@ import {
   getKycStatus,
   approveKyc,
   rejectKyc,
+  startKycReview,
   getKycs,
 } from "../controllers/kycController.js";
 import { authenticate, requireAdmin } from "../middleware/auth.js";
@@ -225,6 +226,33 @@ router.get("/admin/all", authenticate, requireAdmin, getKycs);
 router.get("/:id", authenticate, getKycById);
 router.put("/:id", authenticate, validate(kycUpdateSchema), updateKyc);
 router.delete("/:id", authenticate, deleteKyc);
+
+/**
+ * @swagger
+ * /api/kycs/{id}/review:
+ *   post:
+ *     summary: Mark a KYC submission as under review (Admin only)
+ *     description: Moves a pending or resubmitted KYC submission to under_review while an admin checks the documents.
+ *     tags: [KYC]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: integer
+ *     responses:
+ *       200:
+ *         description: KYC is now under review
+ *       403:
+ *         description: Admin access required
+ *       404:
+ *         description: KYC record not found
+ *       409:
+ *         description: Submission is not in a state that can start review
+ */
+router.post("/:id/review", authenticate, requireAdmin, startKycReview);
 
 /**
  * @swagger
