@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { apiClient } from "../../utils/api";
-import { formatCurrency } from "../../utils/amount";
+import { useCurrency } from "../../contexts/CurrencyContext";
+import RatesAsOfNote from "./RatesAsOfNote";
 import {
   ArrowRightLeft,
   Zap,
@@ -44,6 +45,7 @@ const CONVERSIONS = [
 ];
 
 const MultiCurrencyView: React.FC = () => {
+  const { formatUsd } = useCurrency();
   const [isSubmitting, setIsSubmitting] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
@@ -149,8 +151,9 @@ const MultiCurrencyView: React.FC = () => {
                 Total Portfolio Value
               </div>
               <div className="text-4xl lg:text-5xl font-bold mb-2 bg-gradient-to-r from-white to-blue-100 bg-clip-text text-transparent">
-                {formatCurrency(summary?.total_balance ?? 0)}
+                {formatUsd(summary?.total_balance ?? 0)}
               </div>
+              <RatesAsOfNote className="text-sm text-blue-100 mb-2" />
               <div className="flex items-center space-x-2 text-blue-100">
                 <TrendingUp className="w-4 h-4" />
                 <span className="text-sm">
@@ -173,7 +176,7 @@ const MultiCurrencyView: React.FC = () => {
               <div className="hidden lg:block">
                 <StatCard
                   label="Total Value"
-                  value={formatCurrency(summary?.total_balance ?? 0)}
+                  value={formatUsd(summary?.total_balance ?? 0)}
                 />
               </div>
             </div>
@@ -371,6 +374,7 @@ const BalanceCard = ({
   isSubmitting: boolean;
   onQuickSwap: (from: string, to: string) => void;
 }) => {
+  const { formatUsd } = useCurrency();
   const hasAutoConvert = balance.auto_convert_threshold;
 
   return (
@@ -417,7 +421,7 @@ const BalanceCard = ({
           <div className="text-sm text-gray-500">{balance.token_symbol}</div>
         </div>
         <div className="text-lg font-semibold text-gray-700">
-          {formatCurrency(Number(balance.usd_value))}
+          {formatUsd(Number(balance.usd_value))}
         </div>
       </div>
 

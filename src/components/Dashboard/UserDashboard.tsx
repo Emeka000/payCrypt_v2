@@ -17,12 +17,13 @@ import TransactionTable from "./TransactionTable";
 import { apiClient } from "../../utils/api";
 import {
   formatCrypto,
-  formatCurrency,
   formatCurrencyToNGN,
   parseDecimal,
   sumDecimals,
 } from "../../utils/amount";
 import { useAuth } from "../../contexts/AuthContext";
+import { useCurrency } from "../../contexts/CurrencyContext";
+import RatesAsOfNote from "../MultiCurrency/RatesAsOfNote";
 import { NavLink } from "react-router-dom";
 import {
   DashboardSummary,
@@ -32,6 +33,7 @@ import {
 
 const UserDashboard: React.FC = () => {
   const { user } = useAuth();
+  const { formatUsd } = useCurrency();
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [balances, setBalances] = useState<UserTokenBalance[]>([]);
   const [userTransactions, setUserTransactions] = useState<UserTransaction[]>(
@@ -89,7 +91,7 @@ const UserDashboard: React.FC = () => {
         value:
           totalBalance === null
             ? "Unavailable"
-            : formatCurrency(totalBalance),
+            : formatUsd(totalBalance),
         icon: TrendingUp,
         subtitle: "All Assets",
       },
@@ -98,7 +100,7 @@ const UserDashboard: React.FC = () => {
         value:
           totalDeposit === null
             ? "Unavailable"
-            : formatCurrency(totalDeposit),
+            : formatUsd(totalDeposit),
         icon: ArrowDownLeft,
         subtitle: "Lifetime",
       },
@@ -107,12 +109,12 @@ const UserDashboard: React.FC = () => {
         value:
           totalWithdrawal === null
             ? "Unavailable"
-            : formatCurrency(totalWithdrawal),
+            : formatUsd(totalWithdrawal),
         icon: ArrowUpRight,
         subtitle: "Lifetime",
       },
     ];
-  }, [summary, totalNgnValue]);
+  }, [summary, totalNgnValue, formatUsd]);
 
   return (
     <div className="space-y-6 max-w-6xl mx-auto">
@@ -135,11 +137,12 @@ const UserDashboard: React.FC = () => {
               </div>
               <h1 className="text-3xl font-bold mt-1">
                 {showBalance
-                  ? formatCurrency(
-                      totalCryptoValue ?? (summary?.total_balance || 0)
-                    )
+                  ? formatUsd(totalCryptoValue ?? (summary?.total_balance || 0))
                   : "••••••"}
               </h1>
+              {showBalance && (
+                <RatesAsOfNote className="text-xs text-gray-500 mt-1" />
+              )}
               <p className="text-sm text-gray-500 mt-1">@{user?.tag}</p>
             </div>
             <div className="p-2 border rounded-lg bg-gray-50">
@@ -255,7 +258,7 @@ const UserDashboard: React.FC = () => {
                         Price:{" "}
                         {tokenPrice === null
                           ? "Unavailable"
-                          : formatCurrency(tokenPrice)}
+                          : formatUsd(tokenPrice)}
                       </div>
                     </div>
                   </div>
@@ -268,9 +271,7 @@ const UserDashboard: React.FC = () => {
                         : formatCrypto(amount, balance.token_symbol)}
                     </div>
                     <div className="text-xs text-gray-500">
-                      {usdValue === null
-                        ? "-- USD"
-                        : `${formatCurrency(usdValue)} USD`}
+                      {usdValue === null ? "--" : formatUsd(usdValue)}
                     </div>
                     {isMalformed && (
                       <div className="text-xs text-amber-600 mt-1">
