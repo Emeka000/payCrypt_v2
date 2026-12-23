@@ -49,6 +49,9 @@ const BillsView = React.lazy(
 const SplitPaymentView = React.lazy(
   () => import("./components/Split/SplitPaymentView")
 );
+const ScheduledPaymentsView = React.lazy(
+  () => import("./components/ScheduledPayments/ScheduledPaymentsView")
+);
 const MultiCurrencyView = React.lazy(
   () => import("./components/MultiCurrency/MultiCurrencyView")
 );
@@ -333,6 +336,14 @@ function AppRoutes() {
           element={
             <ProtectedRoute requireKyc={true}>
               <SplitPaymentView />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="scheduled-payments"
+          element={
+            <ProtectedRoute requireKyc={true}>
+              <ScheduledPaymentsView />
             </ProtectedRoute>
           }
         />
