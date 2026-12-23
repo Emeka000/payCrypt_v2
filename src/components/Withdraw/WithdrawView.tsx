@@ -11,10 +11,7 @@ import {
   Info,
 } from "lucide-react";
 import { formatCurrency, formatCrypto } from "../../utils/amount";
-import {
-  calculateMaxWithdrawable,
-  estimateWithdrawFees,
-} from "../../utils/withdrawFees";
+import { calculateMaxWithdrawable } from "../../utils/withdrawFees";
 import { UserTokenBalance } from "../../interfaces";
 import { apiClient } from "../../utils/api";
 import toast from "react-hot-toast";
@@ -23,6 +20,20 @@ type WithdrawType = "wallet" | "fiat" | "tag";
 interface DepositByTagAndWalletResponse {
   data: "success";
   txHash: string;
+}
+interface ChainOption {
+  id: number;
+  name: string;
+  symbol: string;
+}
+interface FeeEstimate {
+  chain: string;
+  token: string;
+  amount: number;
+  networkFee: { rate: string; amount: string };
+  platformFee: { rate: string; amount: string };
+  totalFee: { rate: string; amount: string };
+  amountAfterFees: string;
 }
 
 
@@ -36,12 +47,25 @@ const WithdrawView: React.FC = () => {
   const [amount, setAmount] = useState<string>("");
   const [isProcessing, setIsProcessing] = useState(false);
   const [balances, setBalances] = useState<UserTokenBalance[]>([]);
+  const [chains, setChains] = useState<ChainOption[]>([]);
+  const [selectedChain, setSelectedChain] = useState("");
+  const [estimate, setEstimate] = useState<FeeEstimate | null>(null);
+  const [estimateError, setEstimateError] = useState<string | null>(null);
+  const [isEstimating, setIsEstimating] = useState(false);
 
   useEffect(() => {
     apiClient
       .get<UserTokenBalance[]>("/balances")
       .then(setBalances)
       .catch((err) => console.error("Error fetching balances:", err));
+    apiClient
+      .get<ChainOption[]>("/chains")
+      .then((list) => {
+        if (!Array.isArray(list)) return;
+        setChains(list);
+        setSelectedChain((current) => current || list[0]?.name || "");
+      })
+      .catch((err) => console.error("Error fetching chains:", err));
   }, []);
 
   const balance = selectedBalance ? Number(selectedBalance.amount) : 0;
@@ -64,10 +88,52 @@ const WithdrawView: React.FC = () => {
     [balance, feeParams]
   );
 
-  const fees = useMemo(
-    () => estimateWithdrawFees(inputAmount, feeParams),
-    [inputAmount, feeParams]
-  );
+  const feeType =
+    withdrawType === "wallet" ? "crypto" : withdrawType === "tag" ? "tag" : "bank";
+
+  // Server-side fee estimate. Re-requested (debounced) whenever the asset,
+  // chain, amount or destination type changes.
+  useEffect(() => {
+    if (!selectedBalance || !selectedChain || inputAmount <= 0) {
+      setEstimate(null);
+      setEstimateError(null);
+      setIsEstimating(false);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      setIsEstimating(true);
+      const params = new URLSearchParams({
+        type: feeType,
+        chain: selectedChain,
+        token: selectedBalance.token_symbol,
+        amount: String(inputAmount),
+      });
+      apiClient
+        .get<FeeEstimate>(`/fees/estimate?${params.toString()}`)
+        .then((result) => {
+          if (cancelled) return;
+          setEstimate(result);
+          setEstimateError(null);
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          setEstimate(null);
+          setEstimateError(
+            err instanceof Error ? err.message : "Could not load fee estimate"
+          );
+        })
+        .finally(() => {
+          if (!cancelled) setIsEstimating(false);
+        });
+    }, 300);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [selectedBalance, selectedChain, inputAmount, feeType]);
 
   const reservedForFees = useMemo(
     () => Math.max(0, balance - maxAmount),
@@ -193,6 +259,23 @@ const WithdrawView: React.FC = () => {
             </select>
             <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
           </div>
+          {chains.length > 0 && (
+            <div className="relative mt-3">
+              <select
+                value={selectedChain}
+                onChange={(e) => setSelectedChain(e.target.value)}
+                aria-label="Chain"
+                className="w-full p-3 border border-gray-300 rounded-xl appearance-none bg-white focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+              >
+                {chains.map((c) => (
+                  <option key={c.id} value={c.name}>
+                    {c.name} ({c.symbol})
+                  </option>
+                ))}
+              </select>
+              <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+            </div>
+          )}
         </div>
 
         {/* Amount Input */}
@@ -321,32 +404,36 @@ const WithdrawView: React.FC = () => {
               <Info className="w-4 h-4 text-blue-500" />
               <span>Fee Breakdown</span>
             </div>
-            <div className="space-y-2 text-sm">
-              <div className="flex justify-between py-2 border-b border-blue-100">
-                <span className="text-gray-600">Network Fee</span>
-                <span className="font-semibold">
-                  ${fees.baseFee.toFixed(2)}
-                </span>
-              </div>
-              <div className="flex justify-between py-2 border-b border-blue-100">
-                <span className="text-gray-600">Platform Fee (1%)</span>
-                <span className="font-semibold">
-                  {formatCurrency(fees.platformFee)}
-                </span>
-              </div>
-              {withdrawType === "fiat" && (
+            {estimateError && (
+              <p className="text-sm text-red-600">{estimateError}</p>
+            )}
+            {!estimate && !estimateError && isEstimating && (
+              <p className="text-sm text-gray-500">Estimating fees...</p>
+            )}
+            {estimate && (
+              <div className="space-y-2 text-sm">
                 <div className="flex justify-between py-2 border-b border-blue-100">
-                  <span className="text-gray-600">Fiat Conversion</span>
+                  <span className="text-gray-600">Network Fee</span>
                   <span className="font-semibold">
-                    ${fees.fiatFee.toFixed(2)}
+                    {formatCrypto(Number(estimate.networkFee.amount), selectedBalance.token_symbol)}
                   </span>
                 </div>
-              )}
-              <div className="flex justify-between pt-2 text-base font-bold text-gray-900">
-                <span>Total Fees</span>
-                <span>${fees.total.toFixed(2)}</span>
+                <div className="flex justify-between py-2 border-b border-blue-100">
+                  <span className="text-gray-600">
+                    Platform Fee ({estimate.platformFee.rate})
+                  </span>
+                  <span className="font-semibold">
+                    {formatCrypto(Number(estimate.platformFee.amount), selectedBalance.token_symbol)}
+                  </span>
+                </div>
+                <div className="flex justify-between pt-2 text-base font-bold text-gray-900">
+                  <span>Total Fees</span>
+                  <span>
+                    {formatCrypto(Number(estimate.totalFee.amount), selectedBalance.token_symbol)}
+                  </span>
+                </div>
               </div>
-            </div>
+            )}
           </div>
         )}
 

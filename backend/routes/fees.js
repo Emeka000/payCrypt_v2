@@ -129,6 +129,90 @@ router.get("/", authenticate, async (req, res) => {
 
 /**
  * @swagger
+ * /api/fees/estimate:
+ *   get:
+ *     summary: Estimate fees before confirming a payment
+ *     description: Returns the fee breakdown for sending an amount of a token on a chain. Call again whenever the amount, chain, or token changes.
+ *     tags: [Fees]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: chain
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: Blockchain chain (e.g., base, xlm, lisk, flow, u2u, starknet)
+ *       - in: query
+ *         name: token
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: Token symbol (e.g., USDC, USDT, XLM)
+ *       - in: query
+ *         name: amount
+ *         required: true
+ *         schema:
+ *           type: number
+ *         description: Amount to send
+ *       - in: query
+ *         name: type
+ *         required: false
+ *         schema:
+ *           type: string
+ *           enum: [bank, crypto, tag]
+ *           default: crypto
+ *         description: Destination type
+ *     responses:
+ *       200:
+ *         description: Fee breakdown for the amount
+ *       400:
+ *         description: Missing or invalid parameters
+ *       401:
+ *         description: Unauthorized
+ */
+router.get("/estimate", authenticate, async (req, res) => {
+  try {
+    const { chain, token, amount, type = "crypto" } = req.query;
+
+    if (!chain || !token || !amount) {
+      return res.status(400).json({
+        error: "Missing required parameters",
+        required: ["chain", "token", "amount"],
+      });
+    }
+
+    if (typeof chain !== "string" || typeof token !== "string" || typeof type !== "string") {
+      return res.status(400).json({ error: "chain, token and type must be strings" });
+    }
+
+    const numAmount = Number(amount);
+    if (!Number.isFinite(numAmount) || numAmount <= 0) {
+      return res.status(400).json({
+        error: "Amount must be a positive number",
+      });
+    }
+
+    const fees = await FeeService.getFeesAsync(type, chain, token, numAmount);
+
+    res.status(200).json({ chain, token, ...fees });
+  } catch (error) {
+    logger.error({
+      msg: "Fee estimate error",
+      userId: req.user?.id,
+      error: error.message,
+    });
+
+    if (error.message.includes("Invalid type")) {
+      return res.status(400).json({ error: error.message });
+    }
+
+    res.status(500).json({ error: "Failed to estimate fees" });
+  }
+});
+
+/**
+ * @swagger
  * /api/fees/structures:
  *   get:
  *     summary: List all available fee structures
