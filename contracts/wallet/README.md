@@ -10,33 +10,37 @@ while leaving **recovery** and **governance** operations fully available.
 
 ### Scoped permissions
 
-- Only the configured admin/governance address may toggle the pause.
-- Unauthorized callers are rejected with `Error::Unauthorized`.
+- Only the owner (set in `initialize`) may call `pause` or `unpause`.
+- `pause` and `unpause` call `owner.require_auth()`, so a non-owner call fails
+  at the Soroban authorization layer. It does not return `WalletError::Unauthorized`.
+- `is_paused` is read-only and callable by anyone.
 
 ### Behavior while paused
 
-| Operation            | While paused |
-| -------------------- | ------------ |
-| `transfer`           | Blocked (`Error::Paused`) |
-| `withdraw`           | Blocked (`Error::Paused`) |
-| `deposit`            | Allowed |
-| `recover`            | Allowed |
-| Governance ops       | Allowed |
-| `pause` / `unpause`  | Allowed (admin only) |
+| Operation                                   | While paused |
+| ------------------------------------------- | ------------ |
+| `withdraw`                                  | Blocked (`WalletError::Paused`) |
+| `propose_router` / `commit_router`          | Allowed |
+| `cancel_router_rotation`                    | Allowed |
+| `propose_router_recovery` / `commit_router_recovery` | Allowed |
+| `upgrade`                                   | Allowed |
+| `extend_ttl`                                | Allowed |
+| `owner`, `router`, `token`, `is_paused`, `pending_router`, `pending_recovery_router` | Allowed (read-only) |
+| `pause` / `unpause`                         | Allowed (owner only) |
 
-Asset-moving methods return `Error::Paused` when the wallet is paused.
+`withdraw` is the only asset-moving method, and it is the only method that
+checks the pause flag.
 
 ### Error codes
 
-| Code | Name           | Meaning |
-| ---- | -------------- | ------- |
-| —    | `Unauthorized` | Caller is not the admin/governance address |
-| —    | `Paused`       | Asset-moving method invoked while paused |
+| Code | Name     | Meaning |
+| ---- | -------- | ------- |
+| 14   | `Paused` | `withdraw` invoked while paused |
 
 ### Events
 
-- `pause` emits a pause event with the admin address.
-- `unpause` emits an unpause event with the admin address.
+- `pause` emits a `paused` event with the owner address.
+- `unpause` emits an `unpaused` event with the owner address.
 
 Storage growth is bounded: the pause state is a single boolean flag, and each
 invocation performs a constant amount of work.
