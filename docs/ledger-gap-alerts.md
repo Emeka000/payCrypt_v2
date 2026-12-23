@@ -218,3 +218,24 @@ the upstream head advances.
   not advance the cursor or mark `emitted`.
 - **Local network**: run against a local Soroban network, drop a batch of
   ledgers, and assert a gap alert is raised and later resolved after backfill.
+
+## Node.js Horizon payment stream
+
+`backend/services/StellarStreamService.js` applies the same rule to the Horizon
+payment stream, using Horizon's latest ledger as the head:
+
+- **Reconnect:** a dropped stream reconnects with exponential backoff (1s
+  doubling to 30s). The delay resets only after a real event arrives, so a
+  flapping Horizon keeps backing off.
+- **Resume:** the per-account paging-token cursor is stored in Redis
+  (`stellar:stream:cursor:<address>`). Events are processed one at a time per
+  account, so the cursor only moves forward. If Redis cannot be read, the stream
+  does not start from `now`; it retries with backoff.
+- **Alert:** on each connect, the cursor's ledger (the high 32 bits of the
+  paging token) is compared with Horizon's latest ledger. When the difference
+  exceeds `STELLAR_LEDGER_GAP_THRESHOLD` (default `100`), an error log with
+  `alert: "stellar_ledger_gap"` is emitted once per distinct cursor.
+
+Gap size here is `headLedger - cursorLedger`, the number of ledgers that may
+hold missed payments. Alerts are logs only and are not persisted; a persisted,
+deduplicated alert store is the open follow-up.
