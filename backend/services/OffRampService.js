@@ -8,8 +8,24 @@ import MonnifyService from "./MonnifyService.js";
 import ExchangeRateService from "./exchange-rate-api.js";
 import { publish } from "../config/redis.js";
 import NotificationService from "./NotificationService.js";
+import CircuitBreakerService from "./CircuitBreakerService.js";
+import * as Sentry from "@sentry/node";
+
+// Failure-rate alert: fire when more than 5% of transfer attempts fail within a
+// 5-minute window. Requires a minimum sample so one early failure can't page.
+const FAILURE_WINDOW_MS = 5 * 60 * 1000;
+const FAILURE_RATE_THRESHOLD = 0.05;
+const FAILURE_RATE_MIN_SAMPLE = 20;
+
+// Errors caused by the caller's input or account state. Anything else is a 500.
+const clientError = (message) => Object.assign(new Error(message), { statusCode: 400 });
 
 class OffRampService {
+  constructor() {
+    // Per-process sliding window of transfer outcomes: { at, ok }
+    this._outcomes = [];
+    this._lastAlertAt = 0;
+  }
   /**
    * Orchestrate a withdrawal from crypto to fiat bank account
    * @param {Object} params { userId, tokenId, bankAccountId, amountCrypto }
@@ -27,11 +43,11 @@ class OffRampService {
       ]);
 
       if (!bankAccount || bankAccount.user_id !== userId) {
-        throw new Error("Invalid bank account");
+        throw clientError("Invalid bank account");
       }
-      if (!token) throw new Error("Invalid token");
+      if (!token) throw clientError("Invalid token");
       if (!balance || parseFloat(balance.amount) < amountCrypto) {
-        throw new Error("Insufficient balance");
+        throw clientError("Insufficient balance");
       }
 
       // 2. Calculate conversion and fees
@@ -47,7 +63,7 @@ class OffRampService {
       const netAmountFiat = amountFiat - fee;
 
       if (netAmountFiat <= 0) {
-        throw new Error("Withdrawal amount too small to cover fees");
+        throw clientError("Withdrawal amount too small to cover fees");
       }
 
       // 3. Create withdrawal record (pending) and debit crypto balance atomically
@@ -94,53 +110,94 @@ class OffRampService {
     try {
       await Withdrawal.updateStatus(withdrawalId, 'processing', 'Initiating transfer via Paystack');
 
-      // Try Paystack
-      try {
-        const recipientCode = await PaystackService.createTransferRecipient({
-          name: withdrawal.account_name || withdrawal.user_tag,
-          account_number: withdrawal.account_number,
-          bank_code: withdrawal.bank_code
-        });
-
-        const transfer = await PaystackService.initiateTransfer({
-          amount: withdrawal.amount_fiat,
-          recipient: recipientCode,
-          reference: `WTH-${withdrawal.id}-${Date.now()}`,
-          reason: `Tagged Withdrawal - ${withdrawal.user_tag}`
-        });
-
-        await Withdrawal.update(withdrawalId, {
-          provider: 'paystack',
-          provider_reference: transfer.reference,
-          transfer_code: transfer.transfer_code,
-          status: 'processing',
-          status_message: 'Paystack transfer initiated'
-        });
-
-        return;
-      } catch (paystackError) {
-        console.warn(`Paystack transfer failed for withdrawal ${withdrawalId}, falling back to Monnify:`, paystackError.message);
-        
-        // Fallback to Monnify
-        const transfer = await MonnifyService.initiateDisbursement({
-          amount: withdrawal.amount_fiat,
-          reference: `WTH-MOC-${withdrawal.id}-${Date.now()}`,
-          narration: `Tagged Withdrawal - ${withdrawal.user_tag}`,
-          destinationBankCode: withdrawal.bank_code,
-          destinationAccountNumber: withdrawal.account_number
-        });
-
-        await Withdrawal.update(withdrawalId, {
-          provider: 'monnify',
-          provider_reference: transfer.reference,
-          status: 'processing',
-          status_message: 'Monnify transfer initiated (Paystack fallback)'
-        });
-      }
+      // Breaker-open rejections also land here and count as failures.
+      const update = await CircuitBreakerService.fire('offRamp', () => this._dispatchTransfer(withdrawal));
+      await Withdrawal.update(withdrawalId, update);
+      this._recordOutcome(true);
     } catch (error) {
+      this._recordOutcome(false);
       console.error(`Off-ramp transfer failed for withdrawal ${withdrawalId}:`, error.message);
       await this._handleTransferFailure(withdrawalId, error.message);
     }
+  }
+
+  /**
+   * Try Paystack first, then Monnify. Returns the withdrawal fields to persist.
+   * Throws only when every provider has failed.
+   * @private
+   */
+  async _dispatchTransfer(withdrawal) {
+    try {
+      const recipientCode = await PaystackService.createTransferRecipient({
+        name: withdrawal.account_name || withdrawal.user_tag,
+        account_number: withdrawal.account_number,
+        bank_code: withdrawal.bank_code
+      });
+
+      const transfer = await PaystackService.initiateTransfer({
+        amount: withdrawal.amount_fiat,
+        recipient: recipientCode,
+        reference: `WTH-${withdrawal.id}-${Date.now()}`,
+        reason: `Tagged Withdrawal - ${withdrawal.user_tag}`
+      });
+
+      return {
+        provider: 'paystack',
+        provider_reference: transfer.reference,
+        transfer_code: transfer.transfer_code,
+        status: 'processing',
+        status_message: 'Paystack transfer initiated'
+      };
+    } catch (paystackError) {
+      console.warn(`Paystack transfer failed for withdrawal ${withdrawal.id}, falling back to Monnify:`, paystackError.message);
+
+      const transfer = await MonnifyService.initiateDisbursement({
+        amount: withdrawal.amount_fiat,
+        reference: `WTH-MOC-${withdrawal.id}-${Date.now()}`,
+        narration: `Tagged Withdrawal - ${withdrawal.user_tag}`,
+        destinationBankCode: withdrawal.bank_code,
+        destinationAccountNumber: withdrawal.account_number
+      });
+
+      return {
+        provider: 'monnify',
+        provider_reference: transfer.reference,
+        status: 'processing',
+        status_message: 'Monnify transfer initiated (Paystack fallback)'
+      };
+    }
+  }
+
+  /**
+   * Record a transfer outcome and alert when the 5-minute failure rate exceeds the threshold.
+   * State is per process; with multiple instances each one alerts on its own sample.
+   * @private
+   */
+  _recordOutcome(ok) {
+    const now = Date.now();
+    this._outcomes.push({ at: now, ok });
+
+    const cutoff = now - FAILURE_WINDOW_MS;
+    while (this._outcomes.length && this._outcomes[0].at < cutoff) {
+      this._outcomes.shift();
+    }
+
+    const total = this._outcomes.length;
+    if (total < FAILURE_RATE_MIN_SAMPLE) return;
+
+    const failures = this._outcomes.filter((o) => !o.ok).length;
+    const failureRate = failures / total;
+    if (failureRate <= FAILURE_RATE_THRESHOLD) return;
+    if (now - this._lastAlertAt < FAILURE_WINDOW_MS) return;
+
+    this._lastAlertAt = now;
+    const message = `Off-ramp failure rate ${(failureRate * 100).toFixed(1)}% exceeds 5% over 5 minutes`;
+    console.error(message, { failures, total });
+    Sentry.captureMessage(message, {
+      level: 'error',
+      tags: { component: 'off-ramp', alert: 'failure-rate' },
+      extra: { failures, total, failureRate }
+    });
   }
 
   /**

@@ -36,6 +36,12 @@ export const circuitBreakerConfig = {
         },
         cryptoApi: {
             name: 'Free Crypto API',
+        },
+        // Wraps the whole off-ramp dispatch (Paystack, then Monnify fallback).
+        // Timeout covers both provider attempts, each bounded by its own breaker.
+        offRamp: {
+            name: 'Off-Ramp Transfers',
+            timeout: 30000,
         }
     }
 };

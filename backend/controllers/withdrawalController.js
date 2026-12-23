@@ -32,7 +32,11 @@ export const initiateWithdrawal = async (req, res) => {
     });
   } catch (error) {
     console.error("Controller: initiateWithdrawal error:", error.message);
-    res.status(400).json({ status: "error", message: error.message });
+    // Client errors carry statusCode 400; anything else is ours and must not leak internals.
+    if (error.statusCode === 400) {
+      return res.status(400).json({ status: "error", message: error.message });
+    }
+    res.status(500).json({ status: "error", message: "Internal server error" });
   }
 };
 

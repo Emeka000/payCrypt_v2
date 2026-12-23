@@ -28,47 +28,66 @@ const router = express.Router();
  *           schema:
  *             type: object
  *             required:
- *               - amount
+ *               - tokenId
  *               - bankAccountId
+ *               - amountCrypto
  *             properties:
- *               amount:
- *                 type: number
- *                 example: 50000
- *                 description: Amount in NGN to withdraw
+ *               tokenId:
+ *                 type: integer
+ *                 example: 1
+ *                 description: ID of the token to sell
  *               bankAccountId:
  *                 type: integer
  *                 example: 1
  *                 description: ID of the linked bank account to receive funds
- *               reference:
- *                 type: string
- *                 description: Optional custom reference for tracking
+ *               amountCrypto:
+ *                 type: number
+ *                 example: 10.5
+ *                 description: Amount of the token to withdraw (positive)
  *     responses:
- *       200:
- *         description: Withdrawal initiated
+ *       201:
+ *         description: Withdrawal initiated (status is pending; transfer is processed asynchronously)
  *         content:
  *           application/json:
  *             schema:
  *               type: object
  *               properties:
- *                 success:
- *                   type: boolean
+ *                 status:
+ *                   type: string
+ *                   example: "success"
+ *                 message:
+ *                   type: string
+ *                   example: "Withdrawal initiated successfully"
  *                 data:
  *                   type: object
  *                   properties:
  *                     id:
  *                       type: integer
- *                     reference:
- *                       type: string
- *                       example: "WD_ref_abc123"
  *                     status:
  *                       type: string
  *                       example: "pending"
- *                     amount:
+ *                     amount_crypto:
+ *                       type: number
+ *                     amount_fiat:
+ *                       type: number
+ *                     fee:
  *                       type: number
  *       400:
- *         description: Validation error or insufficient balance
+ *         description: Validation error, invalid bank account or token, insufficient balance, or amount too small to cover fees
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 status:
+ *                   type: string
+ *                   example: "error"
+ *                 message:
+ *                   type: string
  *       401:
  *         description: Unauthorized
+ *       500:
+ *         description: Unexpected server error (message is generic; see logs)
  */
 router.post("/initiate", withdrawalController.initiateWithdrawal);
 
@@ -89,8 +108,9 @@ router.post("/initiate", withdrawalController.initiateWithdrawal);
  *             schema:
  *               type: object
  *               properties:
- *                 success:
- *                   type: boolean
+ *                 status:
+ *                   type: string
+ *                   example: "success"
  *                 data:
  *                   type: array
  *                   items:
@@ -136,8 +156,9 @@ router.get("/my", withdrawalController.getMyWithdrawals);
  *             schema:
  *               type: object
  *               properties:
- *                 success:
- *                   type: boolean
+ *                 status:
+ *                   type: string
+ *                   example: "success"
  *                 data:
  *                   type: object
  *                   properties:
