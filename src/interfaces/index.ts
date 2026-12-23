@@ -9,6 +9,7 @@ export interface UserTokenBalance {
   id: number;
   user_id: number;
   token_id: number;
+  chain_id?: number;
   amount: string | number;
   usd_value: string | number;
   address: string | null;

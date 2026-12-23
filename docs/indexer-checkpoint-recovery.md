@@ -128,3 +128,37 @@ Alert when `indexer_checkpoint_lag_ledgers` grows unbounded or when
   committed checkpoint without double-applying events.
 - Failure paths: store write errors leave the checkpoint unchanged; unauthorized
   or malformed events are rejected without advancing the cursor.
+
+### Acceptance tests (issue #1122)
+
+These are the required recovery cases. They are specified here and are not yet
+implemented; the test files and the CI job that runs them are still to be added.
+
+- **Mid-batch crash resumes without duplicates.** Apply a batch, crash after
+  some `apply_event` calls but before their `commit`, restart, and assert the
+  resume point equals the last committed checkpoint and that no
+  `(ledger, event_index)` is applied twice. Target: `indexer/tests/`
+  (integration, local network or in-memory store).
+- **Corrupt checkpoint fails safe.** A checkpoint that cannot be decoded or whose
+  `ledger_hash` is malformed must not resume from genesis, since that would
+  re-apply history. Required behaviour: fall back to the newest valid entry in the
+  journal if one exists, otherwise return `CheckpointError::Corrupt` and halt.
+  Assert the chosen branch and that the cursor is unchanged.
+- **Ledger gap raises an alert and pauses processing until resolved.** Assert
+  that `detect_gap` raises exactly one alert per `(gap.start, gap.end)`, that
+  ingestion does not advance past the gap, and that it resumes only after
+  `resolve_alert(gap.start)`. See `docs/ledger-gap-alerts.md`.
+
+Open spec conflicts to resolve before the gap test can be written:
+
+- `docs/ledger-gap-alerts.md` allows either backfill-before-advance or
+  advance-and-record. Neither pauses ingestion until the gap is resolved, which
+  is what the gap criterion requires. The current `indexer/src/lib.rs` replays
+  the gap immediately (`Reconcile::Gap` → replay), so it does not pause either.
+- The corrupt-checkpoint policy above is a proposed decision, not an existing
+  rule; `CheckpointError::Corrupt` is defined but no code path produces it.
+
+CI: `.github/workflows/backend-tests.yml` (job "Soroban Integration Tests") runs
+only named filters (for example `cargo test --release tag_registry`), so the
+checkpoint tests are not run by CI today. Each acceptance test needs its own
+filtered step added to that job, or to a new job filtered on `indexer/**`.

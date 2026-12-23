@@ -123,3 +123,63 @@ in the `audit_logs` table with `action` values:
 - `data_export_requested`
 - `account_deletion_initiated`
 - `account_deletion_cancelled`
+
+---
+
+## PII Inventory, Log Redaction & Sentry Scrubbing (Issue #1134)
+
+Retention periods are in [`DATA_RETENTION_POLICY.md`](./DATA_RETENTION_POLICY.md).
+
+### Where PII can leave the database
+
+| Data | Stored in | Where it could be emitted | Control |
+|------|-----------|---------------------------|---------|
+| Email | `users.email` | Request bodies/query, audit `details`, Sentry user, export notification log | Redacted by `utils/redactor.js` (`email`); Sentry user is id-only (`middleware/auth.js`); export log line no longer includes the address (`queues/export.js`) |
+| Phone number | `users.phone_number`, `kyc.phone_number` | Request bodies, audit `details` | Encrypted at rest (#459); redacted in logs (`phone`) |
+| BVN / NIN | `kyc.bvn`, `kyc.nin` | Request bodies, audit `details` | Encrypted at rest (#459); redacted (`bvn`; `nin` exact-key only, to avoid matching `running`) |
+| Account number | `bank_accounts.account_number`, `kyc.account_number` | Request bodies, audit `details` | Encrypted at rest (#459); redacted (`account_number`, `accountnumber`) |
+| Account name, document number | `bank_accounts.account_name`, `kyc.document_number` | Request bodies, audit `details` | Redacted in logs. **`account_name` is not encrypted at rest** (only `account_number` is in `PII_FIELDS`) |
+| Full name, first/last name, DOB | `full_name` column (migrations) and KYC data | Request bodies, audit `details` | Redacted in logs (`full_name`, `first_name`, `last_name`, `date_of_birth`, `dob`) |
+| Street address | `users.address` | Request bodies, audit `details` | Redacted (`address`). Also matches blockchain addresses such as `wallet_address`; see gaps |
+| Tag (`@handle`) | `users.tag` | `listeners/lisk.js` logs `tag` on incoming transfers | **Accepted.** Pseudonymous user handle, not logged with email or name |
+| IP address | Request logs, `ip_address` columns | `requestLogger`, pino `req` serializer | **Kept in request logs** for rate limiting, abuse and fraud investigation. Removed from Sentry context |
+| Payment amount + user id | `transactions`, balance logs | e.g. `StellarStream` logs `Credited <amount> to user <userId>` | **Accepted.** No name or contact detail, but the amount is linkable to the user id |
+
+### Redaction paths (all now use the same key list)
+
+| Path | Module | Notes |
+|------|--------|-------|
+| Request logger (`REQUEST`/`RESPONSE`) | `middleware/requestLogger.js` | Body keys matched against the shared list. URL query strings are stripped (`cancel-deletion?token=` previously logged the token). Query object is redacted |
+| Pino `req` serializer | `utils/logSerializer.js` | Same URL/query handling |
+| Sentry | `observability/sentry.js` (`beforeSend`) | Scrubs request URL/headers/data/cookies, contexts, extras, and user; drops query strings and cookies; replaces email addresses in exception and message text |
+| Audit log (`audit_logs.details`) | `middleware/audit.js` | Nested PII is now redacted. Previously only top-level secret keys were stripped |
+
+Redaction is a substring match on the lowercased key. Extra keys can be added at
+runtime with `LOG_REDACT_FIELDS`.
+
+### Known gaps (not fixed in #1134)
+
+- **The audit is not exhaustive.** The repo has ~850 `console.*` and `logger.*` calls. Only the paths above and the call sites flagged by a keyword search (`email`, `phone`, `name`, `address`, `amount`, `user`, `account`, `kyc`) were reviewed.
+- `PaystackService` logs `error.response?.data`. Provider error bodies may echo recipient account details. Not reviewed.
+- `name` is not in the list because a substring match would hit `username`, `chainName`, `tokenName` and similar. Plain `name` values can still reach logs through unrelated keys.
+- `address` also redacts on-chain addresses (`wallet_address`, `receiving_address`) in logs and audit details. This makes on-chain debugging harder. Accepted trade-off; revisit with a narrower key list if it hurts.
+- Sentry breadcrumbs are not scrubbed. Phone numbers in free text are not scrubbed (only email patterns are).
+- Free-text messages are only scrubbed for email patterns.
+
+---
+
+## Compliance Posture: GDPR & NDPR (Issue #1134)
+
+**Status: partial. This is an engineering assessment, not a legal opinion. Counsel has not reviewed it.**
+
+| Requirement | Status | Evidence / gap |
+|-------------|--------|----------------|
+| Data minimisation in logs and error reporting | Improved in #1134 | Sections above |
+| Encryption at rest for sensitive identifiers | Partial | Phone, BVN, NIN, account number, document number and KYC are encrypted (#459). `account_name` and `email` are not |
+| Right of access / portability | Implemented | `POST /api/account/data-export` (#460) |
+| Right to erasure | Partial | Soft deletion with 30-day grace (`DELETE /api/account`). **No hard-purge job was found in the repo**, so the documented "eligible for permanent purge" step is not automated |
+| Retention limits | Partial | Audit logs 90 days (code). Other periods are not enforced in code. See `DATA_RETENTION_POLICY.md` |
+| Lawful basis and retention for financial records | Open | Transaction records are kept for audit. The statutory period and lawful basis need counsel's confirmation |
+| Processor agreements (Sentry, Paystack, Monnify, hosting, email) | Open | No DPA inventory in the repo |
+| Breach notification (72 hours to the supervisory authority under GDPR Art. 33 and NDPA 2023) | Open | No runbook in the repo |
+| Sub-processor and cross-border transfer disclosure | Open | Sentry region is set by the DSN and is not documented |

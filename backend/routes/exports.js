@@ -63,6 +63,8 @@ const router = express.Router();
  *         description: Export generated successfully
  *       202:
  *         description: Export queued for processing
+ *       422:
+ *         description: Export exceeds the maximum of 10,000 records; narrow the filters
  */
 router.post(
   "/request",

@@ -12,6 +12,8 @@ import {
   escrowRefundWorker,
   registerEscrowRefundJob,
 } from "./workers/escrowRefund.js";
+import { paymentArchivalWorker } from "./workers/paymentArchival.js";
+import { paymentArchivalQueue } from "./queues/paymentArchival.js";
 import { exportQueue, exportWorker } from "./queues/exportQueue.js";
 import UssdService from "./services/UssdService.js";
 
@@ -23,6 +25,7 @@ const workers = [
   batchPaymentWorker,
   exportWorker,
   escrowRefundWorker,
+  paymentArchivalWorker,
 ].filter(Boolean);
 
 const queues = [
@@ -30,6 +33,7 @@ const queues = [
   notifierQueue,
   exportQueue,
   escrowRefundQueue,
+  paymentArchivalQueue,
 ].filter(Boolean);
 
 export const shutdownWorkers = async (timeoutMs = 10000) => {

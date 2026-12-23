@@ -20,6 +20,7 @@ export const WEBHOOK_EVENTS = {
   KYC_APPROVED: "kyc.approved",
   KYC_REJECTED: "kyc.rejected",
   TRANSACTION_STATUS_CHANGED: "transaction.status_changed",
+  TAG_TRANSFERRED: "tag.transferred",
 };
 
 const WebhookService = {

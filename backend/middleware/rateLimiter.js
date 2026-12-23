@@ -3,10 +3,8 @@ import RateLimitService from "../services/RateLimitService.js";
 import AuditLog from "../models/AuditLog.js";
 import User from "../models/User.js";
 import logger from "../utils/logger.js";
+import { findWhitelistSource } from "../services/IpWhitelistService.js";
 
-/**
- * IP Whitelist from environment
- */
 /**
  * Rate Limiter Middleware Factory
  * @param {Object} options
@@ -24,9 +22,28 @@ export const rateLimit = (options = {}) => {
   } = options;
 
   return async (req, res, next) => {
-    // 1. IP Whitelist bypass
-    const ipWhitelist = (process.env.IP_WHITELIST || "").split(",").map(ip => ip.trim()).filter(Boolean);
-    if (ipWhitelist.includes(req.ip)) {
+    // 1. IP Whitelist bypass (env baseline or runtime-managed) — always audited
+    const whitelistSource = await findWhitelistSource(req.ip);
+    if (whitelistSource) {
+      logger.info(`[RateLimiter] Whitelisted IP bypassed rate limit`, {
+        ip: req.ip,
+        endpointName,
+        source: whitelistSource,
+        endpoint: req.originalUrl,
+      });
+      try {
+        await AuditLog.create({
+          userId: req.user?.id || null,
+          action: "rate_limit_whitelist_bypass",
+          resource: endpointName,
+          endpoint: req.originalUrl,
+          method: req.method,
+          ipAddress: req.ip,
+          details: { source: whitelistSource },
+        });
+      } catch (err) {
+        logger.error("[RateLimiter] Failed to write whitelist bypass audit log", { ip: req.ip, error: err.message });
+      }
       return next();
     }
 

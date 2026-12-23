@@ -32,7 +32,7 @@ import { versionDetection } from "./middleware/apiVersion.js";
 import { correlationId } from "./middleware/correlationId.js";
 import { requestLogger } from "./middleware/requestLogger.js";
 import logger, { stream } from "./utils/logger.js";
-import { sanitizeBody as sanitizeSensitiveBody } from "./utils/redactor.js";
+import { sanitizeBody as sanitizeSensitiveBody, sanitizeUrl } from "./utils/redactor.js";
 import {
   sanitizeRequest,
   detectSqlInjection,
@@ -172,10 +172,10 @@ app.use((req, res, next) => {
   Sentry.withIsolationScope((scope) => {
     scope.setContext("request_body", sanitizeSensitiveBody(req.body || {}));
     scope.setContext("request_query", sanitizeSensitiveBody(req.query || {}));
+    // No client IP here: it is personal data and is not needed for error triage.
     scope.setContext("request_meta", {
       method: req.method,
-      url: req.originalUrl,
-      ip: req.ip,
+      url: sanitizeUrl(req.originalUrl),
     });
     next();
   });
@@ -280,6 +280,57 @@ const swaggerOptions = {
         "register → get JWT → create wallet → send payment.",
     },
     servers: buildSwaggerServers(),
+    paths: {
+      "/graphql": {
+        post: {
+          tags: ["GraphQL"],
+          summary: "Execute a GraphQL query",
+          description:
+            "Read-only GraphQL endpoint for the authenticated user's profile and transactions. " +
+            "Schema, examples and limits are documented in `backend/graphql/README.md`.\n\n" +
+            "**Rate limiting:** at most 100 requests per 60 seconds per client IP. Exceeding this returns HTTP `429` " +
+            "with `{\"error\": \"Too many requests\"}`. The app-wide API limit (1000 requests per hour) also applies.\n\n" +
+            "**Query limits:** maximum depth 7 and maximum complexity 100 (total field selections). " +
+            "Violations return a GraphQL error with HTTP `200`.\n\n" +
+            "**Introspection:** disabled when `NODE_ENV=production`.",
+          security: [{ bearerAuth: [] }],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["query"],
+                  properties: {
+                    query: { type: "string", example: "query { me { id email } }" },
+                    variables: { type: "object", additionalProperties: true },
+                    operationName: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            200: {
+              description: "GraphQL response containing `data` and/or `errors`.",
+              content: {
+                "application/json": {
+                  schema: { type: "object", properties: { data: { type: "object" }, errors: { type: "array", items: { type: "object" } } } },
+                },
+              },
+            },
+            429: {
+              description: "Rate limit exceeded for this client IP (100 requests per 60 seconds).",
+              content: {
+                "application/json": {
+                  schema: { type: "object", properties: { error: { type: "string", example: "Too many requests" } } },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
     components: {
       securitySchemes: {
         bearerAuth: {

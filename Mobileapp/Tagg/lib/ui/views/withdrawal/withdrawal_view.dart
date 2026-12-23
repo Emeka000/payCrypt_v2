@@ -1,5 +1,7 @@
 import 'package:Tagg/models/user_token_balance.dart';
+import 'package:Tagg/services/deep_link_service.dart';
 import 'package:Tagg/ui/common/app_assets.dart';
+import 'package:Tagg/ui/views/qr_scan/qr_scan_view.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/svg.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -951,6 +953,18 @@ class WithdrawalView extends StackedView<WithdrawalViewModel> {
     );
   }
 
+  Future<void> _scanPaymentQr(
+    BuildContext context,
+    WithdrawalViewModel viewModel,
+  ) async {
+    final data = await Navigator.of(context).push<DeepLinkData>(
+      MaterialPageRoute(builder: (_) => const QrScanView()),
+    );
+    if (data != null) {
+      viewModel.applyPaymentPayload(data);
+    }
+  }
+
   Widget _buildRecipientTag(WithdrawalViewModel viewModel) {
     return Container(
       width: double.infinity,
@@ -1006,6 +1020,16 @@ class WithdrawalView extends StackedView<WithdrawalViewModel> {
                   fontWeight: FontWeight.w500,
                   fontSize: 16,
                   color: const Color(0xFF867EA5),
+                ),
+                suffixIcon: Builder(
+                  builder: (scanContext) => IconButton(
+                    icon: const Icon(
+                      Icons.qr_code_scanner,
+                      color: Color(0xFFE2E2E2),
+                    ),
+                    tooltip: 'Scan payment QR code',
+                    onPressed: () => _scanPaymentQr(scanContext, viewModel),
+                  ),
                 ),
               ),
             ),

@@ -89,6 +89,13 @@ const router = express.Router();
  *         created_at:
  *           type: string
  *           format: date-time
+ *         archived_at:
+ *           type: string
+ *           format: date-time
+ *           nullable: true
+ *           description: >
+ *             Set once the payment is archived. Lists then return `extra` and
+ *             `metadata` as null; fetch the transaction by id for the full record.
  *     ProcessPaymentRequest:
  *       type: object
  *       required:

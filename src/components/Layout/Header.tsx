@@ -2,6 +2,8 @@ import React, { useEffect, useState } from "react";
 import { Bell, User, ChevronDown, Menu } from "lucide-react";
 import { useAuth } from "../../contexts/AuthContext";
 import { apiClient } from "../../utils/api";
+import { useCurrency } from "../../contexts/CurrencyContext";
+import { DISPLAY_CURRENCIES, DisplayCurrency } from "../../utils/currency";
 
 interface HeaderProps {
   isAdmin?: boolean;
@@ -19,6 +21,7 @@ interface Notification {
 
 const Header: React.FC<HeaderProps> = ({ isAdmin = false, onMenuClick }) => {
   const { user } = useAuth();
+  const { selectedCurrency, setSelectedCurrency } = useCurrency();
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [dropdownOpen, setDropdownOpen] = useState(false);
 
@@ -77,6 +80,24 @@ const Header: React.FC<HeaderProps> = ({ isAdmin = false, onMenuClick }) => {
         </div>
 
         <div className="flex items-center space-x-2 lg:space-x-4 relative">
+          {/* Display currency */}
+          {!isAdmin && (
+            <select
+              aria-label="Display currency"
+              value={selectedCurrency}
+              onChange={(e) =>
+                setSelectedCurrency(e.target.value as DisplayCurrency)
+              }
+              className="text-sm font-medium text-gray-700 border border-gray-200 rounded-lg px-2 py-1.5 bg-white hover:border-gray-300 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            >
+              {DISPLAY_CURRENCIES.map((code) => (
+                <option key={code} value={code}>
+                  {code}
+                </option>
+              ))}
+            </select>
+          )}
+
           {/* Notifications */}
           <div className="relative">
             <button

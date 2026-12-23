@@ -38,7 +38,7 @@ const router = express.Router();
  *                   toToken: { type: string, example: USDC }
  *                   amount: { type: string, example: "1.5" }
  *                   chainId: { type: string, example: starknet }
- *                   slippageBps: { type: integer, example: 50 }
+ *                   maxSlippageBps: { type: integer, example: 50, default: 50 }
  *               - type: object
  *                 required: [action, quoteId]
  *                 properties:

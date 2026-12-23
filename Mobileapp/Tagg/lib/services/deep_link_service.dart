@@ -79,9 +79,72 @@ class _DeepLinkValidator {
   }
 }
 
+/// Raised when a QR payload is not a valid Tagged payment code. The message
+/// is user-facing and safe to show verbatim.
+class InvalidPaymentPayloadException implements Exception {
+  final String message;
+  const InvalidPaymentPayloadException(this.message);
+
+  @override
+  String toString() => message;
+}
+
 class DeepLinkService {
+  /// QR payment payload schema:
+  ///   tagged://pay?tag=$tag&amount=$amount&token=$token
+  /// - tag: required recipient tag (a leading `@` is allowed).
+  /// - amount: optional positive decimal, at most 7 decimal places.
+  /// - token: optional token symbol.
+  static const String paymentPayloadScheme = 'tagged';
+  static const String paymentPayloadHost = 'pay';
+
   final _appLinks = AppLinks();
   StreamSubscription? _deepLinkSubscription;
+
+  /// Parses a scanned QR payload into prefilled payment data.
+  /// Throws [InvalidPaymentPayloadException] with a user-facing message when
+  /// the payload is malformed or any present field fails validation.
+  static DeepLinkData parsePaymentPayload(String raw) {
+    const invalidMessage = 'This QR code is not a valid Tagged payment code.';
+
+    final uri = Uri.tryParse(raw.trim());
+    if (uri == null ||
+        uri.scheme != paymentPayloadScheme ||
+        uri.host != paymentPayloadHost ||
+        uri.path.isNotEmpty) {
+      throw const InvalidPaymentPayloadException(invalidMessage);
+    }
+
+    final params = uri.queryParameters;
+    final tag = _DeepLinkValidator.sanitizeTag(params['tag']);
+    if (tag == null) {
+      throw const InvalidPaymentPayloadException(
+        'This QR code does not contain a valid recipient tag.',
+      );
+    }
+
+    String? amount;
+    if (params.containsKey('amount')) {
+      amount = _DeepLinkValidator.sanitizeAmount(params['amount']);
+      if (amount == null) {
+        throw const InvalidPaymentPayloadException(
+          'This QR code contains an invalid amount.',
+        );
+      }
+    }
+
+    String? token;
+    if (params.containsKey('token')) {
+      token = _DeepLinkValidator.sanitizeToken(params['token']);
+      if (token == null) {
+        throw const InvalidPaymentPayloadException(
+          'This QR code contains an invalid token.',
+        );
+      }
+    }
+
+    return DeepLinkData(tag: tag, amount: amount, token: token);
+  }
 
   /// Initialize deep link listening
   void initDeepLinks(Function(DeepLinkData) onDeepLink) {

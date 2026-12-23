@@ -69,6 +69,150 @@ describe("SwapService quotes", () => {
     expect(quote.provider).toBe("internal-price-oracle");
   });
 
+  it("uses the default slippage when the client does not provide one", async () => {
+    chainModel.findById.mockResolvedValue({ id: 1, symbol: "STRK", name: "Starknet" });
+    tokenModel.findBySymbol.mockImplementation(async (symbol) => ({
+      id: symbol === "STRK" ? 1 : 2,
+      symbol,
+      decimals: 18,
+      price: symbol === "STRK" ? 0.2 : 1,
+    }));
+
+    const service = new SwapService({ dbClient, tokenModel, chainModel, webhookService });
+    const quote = await service.createQuote({
+      userId: 9,
+      fromToken: "STRK",
+      toToken: "BASE",
+      amount: "10",
+      chainId: 1,
+    });
+
+    expect(quote.maxSlippageBps).toBe(50);
+    expect(quote.minAmountOut).toBe("1.99");
+  });
+
+  it("accepts execution output within the quoted slippage tolerance", async () => {
+    chainModel.findById.mockResolvedValue({ id: 1, symbol: "STRK", name: "Starknet" });
+    tokenModel.findBySymbol.mockImplementation(async (symbol) => ({
+      id: symbol === "STRK" ? 1 : 2,
+      symbol,
+      decimals: 18,
+      price: symbol === "STRK" ? 0.2 : 1,
+    }));
+
+    const service = new SwapService({ dbClient, tokenModel, chainModel, webhookService });
+    const quote = await service.createQuote({
+      userId: 9,
+      fromToken: "STRK",
+      toToken: "BASE",
+      amount: "10",
+      chainId: 1,
+      maxSlippageBps: 50,
+    });
+
+    service.executeWithProvider = jest.fn().mockResolvedValue({
+      provider: "mock-provider",
+      txHash: "tx-1",
+      amountOut: "1.99",
+    });
+    service.applyLedgerSwap = jest.fn().mockResolvedValue({
+      transaction: { id: 1 },
+      txHash: "tx-1",
+      provider: "mock-provider",
+    });
+
+    const result = await service.confirmSwap({ userId: 9, quoteId: quote.quoteId });
+
+    expect(result.status).toBe("completed");
+    expect(result.amountOut).toBe("1.99");
+    expect(service.applyLedgerSwap).toHaveBeenCalledWith(
+      expect.objectContaining({
+        execution: expect.objectContaining({ amountOut: "1.99" }),
+      }),
+    );
+  });
+
+  it("rejects execution output below the quoted slippage minimum", async () => {
+    chainModel.findById.mockResolvedValue({ id: 1, symbol: "STRK", name: "Starknet" });
+    tokenModel.findBySymbol.mockImplementation(async (symbol) => ({
+      id: symbol === "STRK" ? 1 : 2,
+      symbol,
+      decimals: 18,
+      price: symbol === "STRK" ? 0.2 : 1,
+    }));
+
+    const service = new SwapService({ dbClient, tokenModel, chainModel, webhookService });
+    const quote = await service.createQuote({
+      userId: 9,
+      fromToken: "STRK",
+      toToken: "BASE",
+      amount: "10",
+      chainId: 1,
+      maxSlippageBps: 50,
+    });
+
+    service.executeWithProvider = jest.fn().mockResolvedValue({
+      provider: "mock-provider",
+      txHash: "tx-2",
+      amountOut: "1.98",
+    });
+    service.applyLedgerSwap = jest.fn();
+
+    await expect(
+      service.confirmSwap({ userId: 9, quoteId: quote.quoteId }),
+    ).rejects.toMatchObject({
+      code: "SLIPPAGE_EXCEEDED",
+      status: 409,
+      details: {
+        maxSlippageBps: 50,
+        minAmountOut: "1.99",
+        actualAmountOut: "1.98",
+      },
+    });
+    expect(service.applyLedgerSwap).not.toHaveBeenCalled();
+  });
+
+  it("sends the minimum output constraint to the swap provider", async () => {
+    const previousAggregatorUrl = process.env.SWAP_AGGREGATOR_URL;
+    process.env.SWAP_AGGREGATOR_URL = "https://swap-provider.test";
+    const httpClient = {
+      post: jest.fn().mockResolvedValue({
+        data: { data: { amountOut: "1.99", txHash: "tx-3" } },
+      }),
+    };
+    const service = new SwapService({
+      dbClient,
+      tokenModel,
+      chainModel,
+      webhookService,
+      httpClient,
+    });
+
+    try {
+      await service.executeWithAggregator({
+        quoteId: "quote-1",
+        rawQuote: {},
+        chain: { input: "1", key: "stellar" },
+        fromToken: { id: 1, symbol: "STRK", address: "G1", decimals: 7 },
+        toToken: { id: 2, symbol: "BASE", address: "G2", decimals: 7 },
+        amountIn: "10",
+        slippageBps: 50,
+        minAmountOut: "1.99",
+      });
+
+      expect(httpClient.post.mock.calls[0][1]).toMatchObject({
+        maxSlippageBps: 50,
+        minAmountOut: "1.99",
+      });
+    } finally {
+      if (previousAggregatorUrl === undefined) {
+        delete process.env.SWAP_AGGREGATOR_URL;
+      } else {
+        process.env.SWAP_AGGREGATOR_URL = previousAggregatorUrl;
+      }
+    }
+  });
+
   it("fails when the quote token pair uses the same token", async () => {
     chainModel.findById.mockResolvedValue({ id: 1, symbol: "STRK", name: "Starknet" });
     tokenModel.findBySymbol.mockResolvedValue({ id: 1, symbol: "STRK", decimals: 18, price: 0.2 });

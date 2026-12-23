@@ -2,6 +2,7 @@ import { ethers } from "ethers";
 import { getEvmProvider } from "../contracts/index.js";
 import Balance from "../models/Balance.js";
 import Notification from "../models/Notification.js";
+import AuditLog from "../models/AuditLog.js";
 import db from "../config/database.js";
 
 // ---------------------------------------------------------------------------
@@ -225,7 +226,7 @@ const EvmReconciliationService = {
     const tokenResults = [];
 
     // 1. Native token
-    let nativeOnChain = 0;
+    let nativeOnChain = null;
     try {
       const raw = await this.fetchNativeBalance(provider, walletAddress);
       nativeOnChain = this.formatBalance(raw, chainConfig.nativeDecimals);
@@ -237,6 +238,8 @@ const EvmReconciliationService = {
       });
     }
 
+    // Never reconcile against a failed read: a missing chain value must not
+    // be treated as a zero balance and written over the DB.
     if (nativeOnChain !== null) {
       const nativeToken = await db("tokens")
         .where({ symbol: chainConfig.nativeSymbol })
@@ -502,6 +505,31 @@ const EvmReconciliationService = {
     } catch (err) {
       console.warn(
         `⚠️ Could not save EVM reconciliation report for ${report.chain}:`,
+        err.message,
+      );
+      return;
+    }
+
+    try {
+      await AuditLog.create({
+        action: "evm_reconciliation_completed",
+        resource: "reconciliation_report",
+        details: {
+          chain: report.chain,
+          started_at: report.started_at,
+          finished_at: report.finished_at,
+          total_accounts: report.total,
+          ok: report.ok,
+          corrected: report.corrected + report.corrected_flagged,
+          major_discrepancies: report.major_discrepancies,
+          errors: report.errors,
+        },
+        method: "WORKER",
+        endpoint: "/workers/evm-reconciliation",
+      });
+    } catch (err) {
+      console.error(
+        `⚠️ Could not write EVM reconciliation audit log for ${report.chain}:`,
         err.message,
       );
     }

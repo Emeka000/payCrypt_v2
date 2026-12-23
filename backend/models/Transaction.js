@@ -1,4 +1,5 @@
 import db from "../config/database.js";
+import TransactionArchive from "./TransactionArchive.js";
 import WebhookService from "../services/WebhookService.js";
 import { getExplorerLink } from "../utils/explorer.js";
 import redis, { recordCacheHit, recordCacheMiss } from "../config/redis.js";
@@ -94,7 +95,7 @@ const Transaction = {
     }
     console.log(`[Cache MISS] ${cacheKey}`);
 
-    const transaction = await db("transactions")
+    const row = await db("transactions")
       .select(
         "transactions.*",
         "users.email as user_email",
@@ -112,6 +113,7 @@ const Transaction = {
       .where("transactions.id", id)
       .where("transactions.deleted_at", null)
       .first();
+    const transaction = await TransactionArchive.hydrate(row);
 
     if (transaction) {
       transaction.explorer_link = getExplorerLink(
@@ -124,7 +126,7 @@ const Transaction = {
 
 
   async findByIdWithDeleted(id) {
-    const transaction = await db("transactions")
+    const row = await db("transactions")
       .select(
         "transactions.*",
         "users.email as user_email",
@@ -140,6 +142,7 @@ const Transaction = {
       .leftJoin("chains", "transactions.chain_id", "chains.id")
       .where("transactions.id", id)
       .first();
+    const transaction = await TransactionArchive.hydrate(row);
 
     if (transaction) {
       transaction.explorer_link = getExplorerLink(
@@ -173,9 +176,14 @@ const Transaction = {
       .where("transactions.deleted_at", null);
 
     if (metadataSearch) {
+      // Archived rows keep their metadata in cold storage.
       query = query.whereRaw(
-        "transactions.metadata::text ILIKE ?",
-        [`%${metadataSearch}%`]
+        `(transactions.metadata::text ILIKE ? OR EXISTS (
+          SELECT 1 FROM transaction_archives
+          WHERE transaction_archives.transaction_id = transactions.id
+            AND (transaction_archives.payload->'metadata')::text ILIKE ?
+        ))`,
+        [`%${metadataSearch}%`, `%${metadataSearch}%`]
       );
     }
 
@@ -446,7 +454,7 @@ async update(id, transactionData, trx = null) {
   },
 
   async getForExport(userId, options = {}) {
-    const { from = null, to = null, status = null, chain = null, token = null } = options;
+    const { from = null, to = null, status = null, chain = null, token = null, limit = null } = options;
 
     let query = db("transactions")
       .select(
@@ -475,6 +483,7 @@ async update(id, transactionData, trx = null) {
         qb.where("tokens.symbol", "ilike", token).orWhere("tokens.name", "ilike", token)
       );
     }
+    if (limit) query = query.limit(limit);
 
     return await query;
   },
@@ -579,7 +588,8 @@ async update(id, transactionData, trx = null) {
    */
   async findByIdempotencyKey(key, trx = null) {
     const query = trx || db;
-    return await query("transactions").where({ idempotency_key: key }).first();
+    const row = await query("transactions").where({ idempotency_key: key }).first();
+    return TransactionArchive.hydrate(row, trx);
   },
 
   /**

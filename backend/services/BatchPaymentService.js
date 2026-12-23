@@ -471,6 +471,10 @@ class BatchPaymentService {
         success: true,
         httpStatus: 201,
         message: "Batch payment processed successfully",
+        status: RESULT_STATUS.SUCCESS,
+        results,
+        succeededCount: validItems.length,
+        failedCount: 0,
         data: {
           ...updatedBatch,
           merkleRoot,
@@ -575,6 +579,10 @@ class BatchPaymentService {
         httpStatus: 400,
         message: "Batch validation failed",
         data: failedBatch,
+        status: RESULT_STATUS.FAILED,
+        results: results.filter(Boolean),
+        succeededCount: 0,
+        failedCount: failedItems,
       };
     }
 
@@ -692,6 +700,10 @@ class BatchPaymentService {
           ? "Batch payment processed with partial failures"
           : "Batch payment failed",
       data: await BatchPayment.getDetailedByIdForUser(updatedBatch.id, userId),
+      status: toResultStatus(finalStatus),
+      results: results.filter(Boolean),
+      succeededCount: successfulItems,
+      failedCount: failedItems,
     };
   }
 

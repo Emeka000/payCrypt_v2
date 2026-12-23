@@ -10,6 +10,9 @@ The API process runs these periodic housekeeping jobs on a `setInterval`:
   payments still `pending` after `BILL_RECONCILE_AFTER_MS` (default 5 minutes)
   and finalizes them (`BillPaymentService.reconcilePendingPayments`).
 
+Payment archival is a daily BullMQ job instead of a timer; see
+[payment-archival.md](payment-archival.md).
+
 ## Bill payment lifecycle and compensation
 
 `BillPaymentService.processBillPayment` never holds a database transaction

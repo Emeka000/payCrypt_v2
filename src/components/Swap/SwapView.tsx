@@ -56,6 +56,7 @@ const SwapView: React.FC = () => {
       fromToken &&
       toToken &&
       fromToken.id !== toToken.id &&
+      fromToken.chain_id === toToken.chain_id &&
       amount <= Number(fromToken.amount)
     );
   }, [fromAmount, fromToken, toToken]);
@@ -73,15 +74,40 @@ const SwapView: React.FC = () => {
     if (fromToken) setFromAmount(fromToken.amount.toString());
   };
 
-  const handleSwap = () => {
+  const handleSwap = async () => {
     if (!isValidSwap) return;
+    if (!fromToken || !toToken || !fromToken.chain_id) {
+      toast.error("Chain information is unavailable for the selected token");
+      return;
+    }
+
     setIsLoading(true);
 
-    setTimeout(() => {
-      setIsLoading(false);
+    try {
+      const quoteResponse = await apiClient.post<{
+        data: { quoteId: string };
+      }>("/v1/swap", {
+        fromToken: String(fromToken.token_id),
+        toToken: String(toToken.token_id),
+        amount: fromAmount,
+        chainId: fromToken.chain_id,
+        maxSlippageBps: Math.round(Number(slippage) * 100),
+      });
+
+      await apiClient.post("/v1/swap", {
+        action: "confirm",
+        quoteId: quoteResponse.data.quoteId,
+        idempotencyKey: window.crypto.randomUUID(),
+      });
       toast.success("Swap completed successfully!");
       setFromAmount("");
-    }, 2000);
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Swap could not be completed",
+      );
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   const TokenSelect = ({
@@ -162,7 +188,7 @@ const SwapView: React.FC = () => {
             <div className="flex items-center space-x-2 mb-3">
               <Shield className="w-4 h-4 text-blue-600" />
               <span className="font-semibold text-blue-900">
-                Slippage Tolerance
+                Maximum Slippage
               </span>
             </div>
             <div className="flex space-x-2">
@@ -183,6 +209,7 @@ const SwapView: React.FC = () => {
               <div className="flex-1 flex items-center space-x-2 bg-white border border-gray-300 rounded-xl px-3">
                 <input
                   type="number"
+                  aria-label="Maximum slippage"
                   value={slippage}
                   onChange={(e) => setSlippage(e.target.value)}
                   className="w-full text-sm focus:outline-none"

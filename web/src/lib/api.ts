@@ -59,6 +59,13 @@ class ApiClient {
     return response.data;
   }
 
+  async transferTag(tag: string, recipientTag: string) {
+    const response = await this.client.post(`/tags/${encodeURIComponent(tag)}/transfer`, {
+      recipientTag,
+    });
+    return response.data;
+  }
+
   async getTransactions(page = 1, limit = 10) {
     const response = await this.client.get("/transactions", {
       params: { page, limit },

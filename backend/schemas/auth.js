@@ -76,6 +76,20 @@ export const authSchemas = {
       }),
   }),
 
+  highValueThreshold: Joi.object({
+    thresholdUsd: Joi.number()
+      .min(0)
+      .max(1000000000)
+      .allow(null)
+      .required()
+      .messages({
+        "number.base": "Threshold must be a number (USD) or null",
+        "number.min": "Threshold cannot be negative",
+        "number.max": "Threshold is too large",
+        "any.required": "Threshold is required (use null to clear)",
+      }),
+  }),
+
   refreshToken: Joi.object({
     refreshToken: Joi.string()
       .trim()
@@ -87,3 +101,17 @@ export const authSchemas = {
       }),
   }),
 };
+
+/** System-wide threshold: admins must set a number (no null, so it cannot be cleared). */
+export const systemHighValueThresholdSchema = Joi.object({
+  thresholdUsd: Joi.number()
+    .min(0)
+    .max(1000000000)
+    .required()
+    .messages({
+      "number.base": "Threshold must be a number (USD)",
+      "number.min": "Threshold cannot be negative",
+      "number.max": "Threshold is too large",
+      "any.required": "Threshold is required",
+    }),
+});

@@ -17,6 +17,9 @@ pub enum DataKey {
     RecoveryRouter,
     RecoveryRouterAt,
     Paused,
+    /// Explicit allowlist entry for a token. Absent means "use the default":
+    /// only the wallet's configured token is supported.
+    SupportedToken(Address),
 }
 
 /// Errors returned by the wallet contract.
@@ -38,6 +41,28 @@ pub enum WalletError {
     NoRecoveryRouter = 12,
     RecoveryDelayNotElapsed = 13,
     Paused = 14,
+    /// The token is not on the wallet's supported-token allowlist.
+    UnsupportedToken = 15,
+}
+
+/// Schema version carried by every [`RouterRotated`] event. Bump it whenever a
+/// field is added, removed, renamed, or changes meaning, and teach the indexer
+/// the new version before deploying.
+pub const ROUTER_ROTATED_SCHEMA_VERSION: u32 = 1;
+
+/// Payload of the `router_rotated` event, emitted whenever the active router
+/// changes, through either a scheduled rotation or a recovery.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RouterRotated {
+    /// Always [`ROUTER_ROTATED_SCHEMA_VERSION`] for events from this build.
+    pub schema_version: u32,
+    /// Router that was active before the rotation.
+    pub old_address: Address,
+    /// Router that is active from this ledger on.
+    pub new_address: Address,
+    /// Ledger close time (Unix seconds) at which the rotation took effect.
+    pub rotated_at: u64,
 }
 
 /// Delay (in ledgers) that must elapse between proposing a new router and
@@ -229,8 +254,9 @@ impl WalletContract {
 
         env.events().publish(
             (Symbol::new(&env, "router_committed"),),
-            (old_router, new_router),
+            (old_router.clone(), new_router.clone()),
         );
+        publish_router_rotated(&env, old_router, new_router);
 
         Ok(())
     }
@@ -306,44 +332,91 @@ impl WalletContract {
 
         env.events().publish(
             (Symbol::new(&env, "router_recovery_committed"),),
-            (old_router, new_router),
+            (old_router.clone(), new_router.clone()),
+        );
+        publish_router_rotated(&env, old_router, new_router);
+
+        Ok(())
+    }
+
+    /// Allow or disallow `token` for withdrawals. Only the owner may call this.
+    ///
+    /// The configured token is supported by default, so wallets created before
+    /// the allowlist existed keep working after an upgrade; every other token
+    /// must be allowed explicitly. Disallowing the configured token blocks
+    /// `withdraw` until it is allowed again. Emits `token_support_set`.
+    pub fn set_token_supported(
+        env: Env,
+        token: Address,
+        supported: bool,
+    ) -> Result<(), WalletError> {
+        let owner = load_owner(&env);
+        owner.require_auth();
+        extend_instance_ttl(&env);
+
+        // Store only deviations from the default so revoked tokens do not
+        // accumulate in instance storage.
+        let key = DataKey::SupportedToken(token.clone());
+        if supported == is_configured_token(&env, &token) {
+            env.storage().instance().remove(&key);
+        } else {
+            env.storage().instance().set(&key, &supported);
+        }
+
+        env.events().publish(
+            (Symbol::new(&env, "token_support_set"),),
+            (token, supported),
         );
 
         Ok(())
+    }
+
+    /// Whether `token` may be withdrawn from this wallet.
+    pub fn is_token_supported(env: Env, token: Address) -> bool {
+        token_supported(&env, &token)
     }
 
     /// Move `amount` of the configured token from the wallet to `to`.
     ///
     /// This is an asset-moving method: it is blocked while the wallet is
     /// paused, returning `WalletError::Paused`. The router must authorize the
-    /// call.
+    /// call. Fails with `WalletError::UnsupportedToken` if the owner removed
+    /// the configured token from the allowlist.
     pub fn withdraw(env: Env, to: Address, amount: i128) -> Result<(), WalletError> {
-        if Self::is_paused(env.clone()) {
-            return Err(WalletError::Paused);
-        }
-        if amount <= 0 {
-            return Err(WalletError::ZeroAmount);
-        }
-
-        let router: Address = env
-            .storage()
-            .instance()
-            .get(&DataKey::Router)
-            .ok_or(WalletError::NotInitialized)?;
-        router.require_auth();
-        extend_instance_ttl(&env);
+        authorize_withdrawal(&env, amount)?;
 
         let token_addr: Address = env
             .storage()
             .instance()
             .get(&DataKey::Token)
             .ok_or(WalletError::NotInitialized)?;
-        let client = token::Client::new(&env, &token_addr);
-        client.transfer(&env.current_contract_address(), &to, &amount);
+        transfer_supported_token(&env, &token_addr, &to, amount)?;
 
         env.events().publish(
             (Symbol::new(&env, "withdraw"),),
             (to, amount),
+        );
+
+        Ok(())
+    }
+
+    /// Move `amount` of `token` from the wallet to `to`.
+    ///
+    /// Same rules as `withdraw`, for any token on the allowlist. A token that
+    /// is not supported is rejected with `WalletError::UnsupportedToken` before
+    /// its contract is called. Emits `token_withdrawn`.
+    pub fn withdraw_token(
+        env: Env,
+        token: Address,
+        to: Address,
+        amount: i128,
+    ) -> Result<(), WalletError> {
+        authorize_withdrawal(&env, amount)?;
+        transfer_supported_token(&env, &token, &to, amount)?;
+
+        env.events().publish(
+            (Symbol::new(&env, "token_withdrawn"),),
+            (token, to, amount),
         );
 
         Ok(())
@@ -385,3 +458,71 @@ fn extend_instance_ttl(env: &Env) {
         .instance()
         .extend_ttl(INSTANCE_TTL_THRESHOLD, INSTANCE_TTL_EXTEND_TO);
 }
+
+/// Checks shared by every asset-moving method: not paused, positive amount, and
+/// router authorization, in that order.
+fn authorize_withdrawal(env: &Env, amount: i128) -> Result<(), WalletError> {
+    if WalletContract::is_paused(env.clone()) {
+        return Err(WalletError::Paused);
+    }
+    if amount <= 0 {
+        return Err(WalletError::ZeroAmount);
+    }
+
+    let router: Address = env
+        .storage()
+        .instance()
+        .get(&DataKey::Router)
+        .ok_or(WalletError::NotInitialized)?;
+    router.require_auth();
+    extend_instance_ttl(env);
+
+    Ok(())
+}
+
+/// The only place the wallet calls a token contract, so the allowlist cannot be
+/// bypassed by a new withdrawal path.
+fn transfer_supported_token(
+    env: &Env,
+    token: &Address,
+    to: &Address,
+    amount: i128,
+) -> Result<(), WalletError> {
+    if !token_supported(env, token) {
+        return Err(WalletError::UnsupportedToken);
+    }
+    token::Client::new(env, token).transfer(&env.current_contract_address(), to, &amount);
+
+    Ok(())
+}
+
+fn token_supported(env: &Env, token: &Address) -> bool {
+    env.storage()
+        .instance()
+        .get(&DataKey::SupportedToken(token.clone()))
+        .unwrap_or_else(|| is_configured_token(env, token))
+}
+
+fn is_configured_token(env: &Env, token: &Address) -> bool {
+    env.storage()
+        .instance()
+        .get::<_, Address>(&DataKey::Token)
+        .map_or(false, |configured| configured == *token)
+}
+
+/// Emit the versioned rotation event. Called by every path that replaces the
+/// active router, after storage has been updated.
+fn publish_router_rotated(env: &Env, old_address: Address, new_address: Address) {
+    env.events().publish(
+        (Symbol::new(env, "router_rotated"),),
+        RouterRotated {
+            schema_version: ROUTER_ROTATED_SCHEMA_VERSION,
+            old_address,
+            new_address,
+            rotated_at: env.ledger().timestamp(),
+        },
+    );
+}
+
+#[cfg(test)]
+mod test;

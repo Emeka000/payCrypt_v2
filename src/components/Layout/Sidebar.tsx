@@ -16,6 +16,7 @@ import {
   AlertTriangle,
   Search,
   Activity,
+  CalendarClock,
 } from "lucide-react";
 import { NavLink } from "react-router-dom";
 import PayCryptLogo from "./Logo";
@@ -41,6 +42,7 @@ const Sidebar: React.FC<SidebarProps> = ({
     { to: "/bills", label: "Pay Bills", icon: Receipt },
     { to: "/multi-currency", label: "Swap", icon: ArrowRightLeft },
     { to: "/split", label: "Split Payment", icon: UserPlus },
+    { to: "/scheduled-payments", label: "Scheduled Payments", icon: CalendarClock },
     { to: "/settings", label: "Settings", icon: Settings },
   ];
 

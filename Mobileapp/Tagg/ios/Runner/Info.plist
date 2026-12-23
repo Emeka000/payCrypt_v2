@@ -45,6 +45,8 @@
 	<true/>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Tagg uses the camera to scan payment QR codes</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Tagg uses Face ID to unlock your wallet securely</string>
 	<key>NSTouchIDUsageDescription</key>

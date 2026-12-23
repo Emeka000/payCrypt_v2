@@ -98,6 +98,17 @@ const User = {
     return this.findById(id);
   },
 
+  async setHighValueThreshold(id, thresholdUsd) {
+    await db("users")
+      .where({ id })
+      .update({
+        two_factor_high_value_threshold_usd: thresholdUsd,
+        updated_at: db.fn.now(),
+      });
+
+    return this.findById(id);
+  },
+
   async updateBackupCodes(id, backupCodes = []) {
     await db("users")
       .where({ id })

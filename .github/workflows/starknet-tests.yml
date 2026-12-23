@@ -1,0 +1,51 @@
+name: StarkNet Contract Tests
+
+# Runs the Cairo/Starknet contract test suite (snforge) on every pull request.
+# Entry point: scripts/test-starknet.sh
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: starknet-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SCARB_VERSION: "2.11.4"
+  SNFOUNDRY_VERSION: "0.43.1"
+
+jobs:
+  starknet-tests:
+    name: Cairo contract tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Scarb
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://docs.swmansion.com/scarb/install.sh \
+            | sh -s -- -v "$SCARB_VERSION"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Install Starknet Foundry (snforge)
+        run: |
+          curl -L https://raw.githubusercontent.com/foundry-rs/starknet-foundry/master/scripts/install.sh | sh
+          export PATH="$HOME/.local/bin:$HOME/.starknet-foundry/bin:$PATH"
+          snfoundryup -v "$SNFOUNDRY_VERSION"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.starknet-foundry/bin" >> "$GITHUB_PATH"
+
+      - name: Verify toolchain versions
+        run: |
+          scarb --version
+          snforge --version
+
+      - name: Run StarkNet contract tests
+        run: bash scripts/test-starknet.sh

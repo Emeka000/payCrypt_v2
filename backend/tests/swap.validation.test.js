@@ -21,7 +21,7 @@ describe("swap request validation", () => {
       toToken: "BASE",
       amount: "12.5",
       chainId: "STRK",
-      slippageBps: 75,
+      maxSlippageBps: 75,
     });
 
     expect(res.status).toBe(200);
@@ -31,8 +31,34 @@ describe("swap request validation", () => {
       toToken: "BASE",
       amount: 12.5,
       chainId: "STRK",
+      maxSlippageBps: 75,
+    });
+  });
+
+  it("continues accepting the legacy slippageBps field", async () => {
+    const res = await request(buildApp()).post("/swap").send({
+      fromToken: "STRK",
+      toToken: "BASE",
+      amount: "12.5",
+      chainId: "STRK",
       slippageBps: 75,
     });
+
+    expect(res.status).toBe(200);
+    expect(res.body.body.slippageBps).toBe(75);
+  });
+
+  it("rejects a maxSlippageBps value above the supported maximum", async () => {
+    const res = await request(buildApp()).post("/swap").send({
+      fromToken: "STRK",
+      toToken: "BASE",
+      amount: "1",
+      chainId: "STRK",
+      maxSlippageBps: 5001,
+    });
+
+    expect(res.status).toBe(400);
+    expect(res.body.errors[0].message).toContain("maxSlippageBps cannot exceed 5000");
   });
 
   it("requires core quote fields", async () => {

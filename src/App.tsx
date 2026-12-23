@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Routes, Route, Navigate, Outlet } from "react-router-dom";
 import { AuthProvider, useAuth } from "./contexts/AuthContext";
+import { CurrencyProvider } from "./contexts/CurrencyContext";
 import ProtectedRoute from "./components/ProtectedRoute";
 import PublicRoute from "./components/PublicRoute";
 import LoadingSpinner from "./components/LoadingSpinner";
 import { useWebSocket } from "./hooks/useWebSocket";
+import ConnectionStatusBanner from "./components/ConnectionStatusBanner";
 import { resolveWebSocketUrl } from "./utils/wsUrl";
 import { Toaster } from "react-hot-toast";
 
@@ -48,6 +50,9 @@ const BillsView = React.lazy(
 );
 const SplitPaymentView = React.lazy(
   () => import("./components/Split/SplitPaymentView")
+);
+const ScheduledPaymentsView = React.lazy(
+  () => import("./components/ScheduledPayments/ScheduledPaymentsView")
 );
 const MultiCurrencyView = React.lazy(
   () => import("./components/MultiCurrency/MultiCurrencyView")
@@ -145,41 +150,44 @@ const PrivateLayout: React.FC = () => {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 flex">
-      <Toaster position="top-center" reverseOrder={false} />
-      <Sidebar
-        isAdmin={isAdmin}
-        isOpen={sidebarOpen}
-        onClose={() => setSidebarOpen(false)}
-      />
+    <CurrencyProvider>
+      <div className="min-h-screen bg-gray-50 flex">
+        <Toaster position="top-center" reverseOrder={false} />
+        <Sidebar
+          isAdmin={isAdmin}
+          isOpen={sidebarOpen}
+          onClose={() => setSidebarOpen(false)}
+        />
 
-      <div className="flex-1 flex flex-col overflow-hidden lg:ml-[280px]">
-        <Header isAdmin={isAdmin} onMenuClick={() => setSidebarOpen(true)} />
+        <div className="flex-1 flex flex-col overflow-hidden lg:ml-[280px]">
+          <Header isAdmin={isAdmin} onMenuClick={() => setSidebarOpen(true)} />
 
-        <main className="flex-1 overflow-y-auto mt-[80px] z-0">
-          {isConnected && (
-            <div className="bg-emerald-50 border-b border-emerald-200 px-4 lg:px-6 py-2">
-              <div className="flex items-center space-x-2 text-sm text-emerald-700">
-                <div className="w-2 h-2 bg-emerald-500 rounded-full animate-pulse" />
-                <span>Live updates connected</span>
+          <main className="flex-1 overflow-y-auto mt-[80px] z-0">
+            <ConnectionStatusBanner connectionState={connectionState} />
+            {isConnected && (
+              <div className="bg-emerald-50 border-b border-emerald-200 px-4 lg:px-6 py-2">
+                <div className="flex items-center space-x-2 text-sm text-emerald-700">
+                  <div className="w-2 h-2 bg-emerald-500 rounded-full animate-pulse" />
+                  <span>Live updates connected</span>
+                </div>
               </div>
+            )}
+            <div className="p-4 lg:p-6">
+              {/*
+               * Route-level error boundary (#524):
+               * A render failure inside any lazy-loaded view renders a safe
+               * fallback for that route only — the sidebar/header remain usable.
+               */}
+              <RouteErrorBoundary name="main-outlet">
+                <Suspense fallback={<RouteLoader />}>
+                  <Outlet />
+                </Suspense>
+              </RouteErrorBoundary>
             </div>
-          )}
-          <div className="p-4 lg:p-6">
-            {/*
-             * Route-level error boundary (#524):
-             * A render failure inside any lazy-loaded view renders a safe
-             * fallback for that route only — the sidebar/header remain usable.
-             */}
-            <RouteErrorBoundary name="main-outlet">
-              <Suspense fallback={<RouteLoader />}>
-                <Outlet />
-              </Suspense>
-            </RouteErrorBoundary>
-          </div>
-        </main>
+          </main>
+        </div>
       </div>
-    </div>
+    </CurrencyProvider>
   );
 };
 
@@ -333,6 +341,14 @@ function AppRoutes() {
           element={
             <ProtectedRoute requireKyc={true}>
               <SplitPaymentView />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="scheduled-payments"
+          element={
+            <ProtectedRoute requireKyc={true}>
+              <ScheduledPaymentsView />
             </ProtectedRoute>
           }
         />

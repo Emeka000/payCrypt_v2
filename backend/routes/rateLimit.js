@@ -6,8 +6,11 @@ import {
   getApiKeyRateLimit,
   updateApiKeyRateLimit,
   getRateLimitViolations,
+  getIpWhitelist,
+  addIpWhitelistEntry,
+  removeIpWhitelistEntry,
 } from "../controllers/rateLimitController.js";
-import { authenticate } from "../middleware/auth.js";
+import { authenticate, requireAdmin, requireSuperAdmin } from "../middleware/auth.js";
 
 const router = express.Router();
 
@@ -180,5 +183,79 @@ router.put("/api-keys/:keyId/rate-limit", updateApiKeyRateLimit);
  *         description: Unauthorized
  */
 router.get("/violations", getRateLimitViolations);
+
+/**
+ * @swagger
+ * /admin/rate-limits/ip-whitelist:
+ *   get:
+ *     summary: List rate limit IP whitelist entries
+ *     description: Returns entries from the IP_WHITELIST env var (static, redeploy to change) and runtime-managed entries.
+ *     tags: [Rate Limit Admin]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Whitelist entries
+ *       403:
+ *         description: Admin access required
+ *   post:
+ *     summary: Add a runtime rate limit IP whitelist entry
+ *     description: Whitelisted IPs bypass all rate limits. Every bypass is logged and audited. Super admin only.
+ *     tags: [Rate Limit Admin]
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required:
+ *               - ip
+ *             properties:
+ *               ip:
+ *                 type: string
+ *                 example: "203.0.113.10"
+ *     responses:
+ *       201:
+ *         description: IP added
+ *       400:
+ *         description: Invalid IP address
+ *       403:
+ *         description: Super admin access required
+ *       409:
+ *         description: IP is configured via IP_WHITELIST env var
+ */
+router.get("/ip-whitelist", requireAdmin, getIpWhitelist);
+router.post("/ip-whitelist", requireSuperAdmin, addIpWhitelistEntry);
+
+/**
+ * @swagger
+ * /admin/rate-limits/ip-whitelist/{ip}:
+ *   delete:
+ *     summary: Remove a runtime rate limit IP whitelist entry
+ *     description: Super admin only. Env-configured entries cannot be removed at runtime.
+ *     tags: [Rate Limit Admin]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: ip
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: IP removed
+ *       400:
+ *         description: Invalid IP address
+ *       403:
+ *         description: Super admin access required
+ *       404:
+ *         description: IP not in runtime whitelist
+ *       409:
+ *         description: IP is configured via IP_WHITELIST env var
+ */
+router.delete("/ip-whitelist/:ip", requireSuperAdmin, removeIpWhitelistEntry);
 
 export default router;

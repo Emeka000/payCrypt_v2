@@ -58,6 +58,7 @@ jest.unstable_mockModule("../../queues/batchPaymentQueue.js", () => ({
 const { default: BatchPaymentService } = await import("../../services/BatchPaymentService.js");
 const { default: BatchPayment } = await import("../../models/BatchPayment.js");
 const { default: PaymentService } = await import("../../services/PaymentService.js");
+const { default: Transaction } = await import("../../models/Transaction.js");
 const { default: Token } = await import("../../models/Token.js");
 const { default: batchPaymentQueue } = await import("../../queues/batchPaymentQueue.js");
 
@@ -151,6 +152,9 @@ describe("BatchPaymentService", () => {
 
             expect(PaymentService.processPayment).toHaveBeenCalledTimes(2);
             expect(result.success).toBe(true);
+            expect(result.status).toBe("success");
+            expect(result.succeededCount).toBe(2);
+            expect(result.failedCount).toBe(0);
         });
 
         it("never runs more than the configured concurrency at once", async () => {
@@ -242,6 +246,61 @@ describe("BatchPaymentService", () => {
             const finalUpdateCall = BatchPayment.update.mock.calls.at(-1)[1];
             expect(finalUpdateCall.successful_items).toBe(2);
             expect(finalUpdateCall.failed_items).toBe(1);
+        });
+
+        it.each([
+            ["first", 0],
+            ["middle", 1],
+            ["last", 2],
+        ])("returns an item-level partial result when the %s payment fails", async (_label, failedIndex) => {
+            const batch = { id: 128 + failedIndex, total_items: 3, reference: `REF-${128 + failedIndex}` };
+            const preparedBatch = {
+                senderAddress: "G-SENDER",
+                validItems: [0, 1, 2].map((index) => ({
+                    index,
+                    recipientTag: `user${index}`,
+                    recipientAddress: `G${index}`,
+                    amount: 1,
+                    totalCost: 1,
+                    feeInfo: { fee: 0 },
+                })),
+                failures: [],
+            };
+
+            PaymentService.getBalance.mockResolvedValue(100);
+            PaymentService.processPayment.mockImplementation(async ({ recipientTag }) => {
+                if (recipientTag === `user${failedIndex}`) {
+                    throw new Error("Payment provider rejected this item");
+                }
+                return {
+                    transactionId: recipientTag,
+                    fee: 0,
+                    txHash: `HASH-${recipientTag}`,
+                };
+            });
+            Transaction.findById.mockResolvedValue(null);
+            Transaction.update.mockResolvedValue({});
+            BatchPayment.update.mockResolvedValue(batch);
+            BatchPayment.getDetailedByIdForUser.mockResolvedValue(batch);
+
+            const result = await BatchPaymentService.processNonAtomicBatch({
+                batch,
+                preparedBatch,
+                userId: 1,
+                senderTag: "user1",
+                asset: "XLM",
+            });
+
+            expect(result.httpStatus).toBe(207);
+            expect(result.status).toBe("partial");
+            expect(result.succeededCount).toBe(2);
+            expect(result.failedCount).toBe(1);
+            expect(result.results).toHaveLength(3);
+            expect(result.results.map((item) => item.status)).toEqual([
+                failedIndex === 0 ? "failed" : "completed",
+                failedIndex === 1 ? "failed" : "completed",
+                failedIndex === 2 ? "failed" : "completed",
+            ]);
         });
     });
 });

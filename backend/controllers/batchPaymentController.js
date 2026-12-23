@@ -40,6 +40,10 @@ export const createBatchPayment = async (req, res) => {
             success: result.success,
             message: result.message,
             data: result.data,
+            ...(result.status && { status: result.status }),
+            ...(result.results && { results: result.results }),
+            ...(result.succeededCount !== undefined && { succeededCount: result.succeededCount }),
+            ...(result.failedCount !== undefined && { failedCount: result.failedCount }),
         });
     } catch (error) {
         console.error("Batch payment processing error:", error);

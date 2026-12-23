@@ -1,6 +1,12 @@
 import express from "express";
-import { getIndexerStatus, resetIndexerBlock } from "../controllers/indexerAdminController.js";
-import { requireAdmin } from "../middleware/auth.js";
+import {
+  getIndexerStatus,
+  resetIndexerBlock,
+  getIndexerDeadLetters,
+  replayIndexerDeadLetterEvent,
+} from "../controllers/indexerAdminController.js";
+import { authenticate, requireAdmin } from "../middleware/auth.js";
+import { requirePermission, PERMISSIONS } from "../middleware/permissions.js";
 
 const router = express.Router();
 
@@ -44,7 +50,7 @@ const router = express.Router();
  *       401:
  *         description: Unauthorized
  */
-router.get("/status", getIndexerStatus);
+router.get("/status", authenticate, requireAdmin, getIndexerStatus);
 
 /**
  * @swagger
@@ -68,6 +74,69 @@ router.get("/status", getIndexerStatus);
  *       400:
  *         description: Invalid chain
  */
-router.post("/reset/:chain", resetIndexerBlock);
+router.post("/reset/:chain", authenticate, requirePermission(PERMISSIONS.INDEXER_RESET), resetIndexerBlock);
+
+/**
+ * @swagger
+ * /api/admin/indexer/dlq:
+ *   get:
+ *     summary: List indexer dead-letter events
+ *     description: Returns contract indexer events that failed all retries, oldest first
+ *     tags: [Admin - Indexer]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: chain
+ *         schema:
+ *           type: string
+ *           enum: [base, lisk, flow, u2u]
+ *       - in: query
+ *         name: limit
+ *         schema:
+ *           type: integer
+ *           default: 50
+ *           maximum: 100
+ *       - in: query
+ *         name: offset
+ *         schema:
+ *           type: integer
+ *           default: 0
+ *     responses:
+ *       200:
+ *         description: Dead-letter events
+ *       400:
+ *         description: Invalid chain
+ *       401:
+ *         description: Unauthorized
+ */
+router.get("/dlq", authenticate, requireAdmin, getIndexerDeadLetters);
+
+/**
+ * @swagger
+ * /api/admin/indexer/dlq/{id}/replay:
+ *   post:
+ *     summary: Replay a single indexer dead-letter event
+ *     description: Re-processes the event; the dead-letter row is removed only on success
+ *     tags: [Admin - Indexer]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: integer
+ *     responses:
+ *       200:
+ *         description: Event replayed and removed from the dead-letter table
+ *       401:
+ *         description: Unauthorized
+ *       404:
+ *         description: Dead letter not found
+ *       422:
+ *         description: Replay failed; the dead-letter row was kept
+ */
+router.post("/dlq/:id/replay", authenticate, requireAdmin, replayIndexerDeadLetterEvent);
 
 export default router;

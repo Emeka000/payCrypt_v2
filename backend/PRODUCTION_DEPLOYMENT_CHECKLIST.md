@@ -26,6 +26,7 @@ Critical pre-deployment and post-deployment checks for PayCrypt backend. **Follo
   npm run migrate:rollback:all
   npm run migrate
   ```
+- [ ] Pre-deploy migration dry-run passed against a restored production backup (migrate → rollback → migrate). See [Pre-Deploy Migration Dry-Run](./DOCKER_DEPLOYMENT.md#pre-deploy-migration-dry-run)
 
 ### Seed Tests
 

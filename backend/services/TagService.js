@@ -106,24 +106,43 @@ class TagService {
         return result[0];
     }
 
-    async transferTag(tag, newStellarAddress) {
+    async transferTag(tag, fromUserId, recipientTag) {
         const formattedTag = tag.toLowerCase();
 
-        // Check if tag exists
+        const sender = await db('users').where({ id: fromUserId }).first();
+        if (!sender) {
+            throw new Error('Not the tag owner');
+        }
+
+        const recipient = await db('users').where({ tag: recipientTag }).first();
+        if (!recipient) {
+            throw new Error('Recipient not found');
+        }
+        if (recipient.id === sender.id) {
+            throw new Error('Cannot transfer tag to yourself');
+        }
+
+        // Ownership: the tag is registered to the sender's Stellar address
         const mapping = await db('stellar_tags').where({ tag: formattedTag }).first();
         if (!mapping) {
             throw new Error('Tag not found');
         }
+        if (mapping.stellar_address !== sender.address) {
+            throw new Error('Not the tag owner');
+        }
 
-        // Update address
-        await db('stellar_tags')
-            .where({ tag: formattedTag })
+        // Compare-and-set so a concurrent transfer cannot be silently overwritten
+        const updated = await db('stellar_tags')
+            .where({ tag: formattedTag, stellar_address: sender.address })
             .update({
-                stellar_address: newStellarAddress,
+                stellar_address: recipient.address,
                 updated_at: db.fn.now()
             });
+        if (!updated) {
+            throw new Error('Not the tag owner');
+        }
 
-        return { tag: formattedTag, stellarAddress: newStellarAddress };
+        return { tag: formattedTag, fromUserId: sender.id, toUserId: recipient.id };
     }
 
     async searchTags(query) {

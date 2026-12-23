@@ -11,6 +11,16 @@ const CURSOR_PREFIX = "stellar:stream:cursor:";
 const RECONNECT_BASE_MS = 1_000;
 const RECONNECT_MAX_MS = 30_000;
 const ACCOUNT_REFRESH_MS = 60_000;
+// Ledgers missed across a disconnect before an operator alert is raised.
+// See docs/ledger-gap-alerts.md.
+const DEFAULT_LEDGER_GAP_THRESHOLD = 100;
+
+// Horizon operation paging tokens encode the ledger sequence in the high 32 bits.
+// Opaque or non-numeric cursors (e.g. "now") yield null.
+const ledgerFromCursor = (cursor) => {
+  if (!/^\d+$/.test(String(cursor || ""))) return null;
+  return Number(BigInt(cursor) >> 32n);
+};
 
 const assetKey = (payment) =>
   payment.asset_type === "native"
@@ -32,6 +42,7 @@ export class StellarStreamService {
     log = logger,
     refreshIntervalMs = ACCOUNT_REFRESH_MS,
     accountsProvider = null,
+    ledgerGapThreshold = Number(process.env.STELLAR_LEDGER_GAP_THRESHOLD) || DEFAULT_LEDGER_GAP_THRESHOLD,
   } = {}) {
     this.server = server || new Horizon.Server(horizonUrl);
     this.db = database;
@@ -39,6 +50,7 @@ export class StellarStreamService {
     this.webhookService = webhookService;
     this.log = log;
     this.refreshIntervalMs = refreshIntervalMs;
+    this.ledgerGapThreshold = ledgerGapThreshold;
     this.accountsProvider = accountsProvider;
     this.streams = new Map();
     this.running = false;
@@ -88,6 +100,9 @@ export class StellarStreamService {
           stop: null,
           reconnectTimer: null,
           reconnectDelay: RECONNECT_BASE_MS,
+          // Serializes event handling so the saved cursor only moves forward.
+          queue: Promise.resolve(),
+          gapAlertCursor: null,
           connected: false,
           lastEventAt: null,
           lastError: null,
@@ -100,14 +115,10 @@ export class StellarStreamService {
   }
 
   async getCursor(address) {
-    try {
-      return (await this.redis.get(this.cursorKey(address))) || "now";
-    } catch (error) {
-      // Do not prevent the SSE service starting if Redis is temporarily down.
-      // Horizon's idempotent database writes make an eventual replay safe.
-      this.log.warn("Unable to load Stellar stream cursor", { address, error: error.message });
-      return "now";
-    }
+    // A missing cursor means the account has never been streamed, so "now" is correct.
+    // A Redis failure must throw: starting from "now" would silently skip every
+    // payment received during the outage. connect() retries with backoff instead.
+    return (await this.redis.get(this.cursorKey(address))) || "now";
   }
 
   async saveCursor(address, cursor) {
@@ -115,22 +126,70 @@ export class StellarStreamService {
     await this.redis.set(this.cursorKey(address), cursor);
   }
 
+  /**
+   * Compares the resume cursor with Horizon's latest ledger and alerts operators
+   * when more than `ledgerGapThreshold` ledgers were missed. Not awaited by
+   * connect(): a slow Horizon ledger lookup must not delay reconnection.
+   */
+  async checkLedgerGap(stream, cursor) {
+    const cursorLedger = ledgerFromCursor(cursor);
+    if (cursorLedger === null) return;
+    try {
+      const page = await this.server.ledgers().order("desc").limit(1).call();
+      const headLedger = Number(page.records[0]?.sequence);
+      const missedLedgers = headLedger - cursorLedger;
+      if (!Number.isFinite(missedLedgers) || missedLedgers <= this.ledgerGapThreshold) return;
+      // Reconnect retries reuse the same cursor, so alert once per distinct gap.
+      if (stream.gapAlertCursor === cursor) return;
+      stream.gapAlertCursor = cursor;
+      this.log.error("Stellar payment stream ledger gap exceeds threshold", {
+        alert: "stellar_ledger_gap",
+        address: stream.address,
+        cursorLedger,
+        headLedger,
+        missedLedgers,
+        threshold: this.ledgerGapThreshold,
+      });
+    } catch (error) {
+      this.log.warn("Unable to measure Stellar ledger gap", { address: stream.address, error: error.message });
+    }
+  }
+
   async connect(stream) {
     if (!this.running || !this.streams.has(stream.address)) return;
-    const cursor = await this.getCursor(stream.address);
+    let cursor;
+    try {
+      cursor = await this.getCursor(stream.address);
+    } catch (error) {
+      this.scheduleReconnect(stream, error);
+      return;
+    }
+    // The account may have been removed or the service stopped while Redis was read.
+    if (!this.running || !this.streams.has(stream.address)) return;
+    this.checkLedgerGap(stream, cursor);
     try {
       stream.stop = this.server
         .payments()
         .forAccount(stream.address)
         .cursor(cursor)
         .stream({
-          onmessage: (payment) => this.handlePayment(stream, payment),
+          onmessage: (payment) => {
+            // Backoff resets only after a real event, so a flapping Horizon keeps backing off.
+            stream.reconnectDelay = RECONNECT_BASE_MS;
+            stream.queue = stream.queue
+              .then(() => this.handlePayment(stream, payment))
+              .catch((error) =>
+                this.log.error("Unhandled error while processing Stellar payment", {
+                  address: stream.address,
+                  error: error.message,
+                }),
+              );
+          },
           onerror: (error) => this.scheduleReconnect(stream, error),
         });
       stream.connected = true;
       stream.lastError = null;
       stream.nextRetryAt = null;
-      stream.reconnectDelay = RECONNECT_BASE_MS;
       this.log.info("Stellar payment stream connected", { address: stream.address, cursor });
     } catch (error) {
       this.scheduleReconnect(stream, error);

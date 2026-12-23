@@ -8,8 +8,8 @@ import {
 } from "../controllers/chainController.js";
 import { publicCache, invalidateCache } from "../middleware/cacheControl.js";
 import validate from "../middleware/validate.js";
-import { authenticate } from "../middleware/authenticate.js";
-import { requireAdmin } from "../middleware/requireAdmin.js";
+import { authenticate } from "../middleware/auth.js";
+import { requirePermission, PERMISSIONS } from "../middleware/permissions.js";
 import { paginationSchema } from "../validators/paginationValidator.js";
 import { createChainSchema, updateChainSchema } from "../validators/chainSchemas.js";
 
@@ -96,7 +96,7 @@ const router = express.Router();
 router.post(
   "/",
   authenticate,
-  requireAdmin,
+  requirePermission(PERMISSIONS.CHAINS_WRITE),
   validate(createChainSchema),
   invalidateCache("chains"),
   createChain
@@ -189,11 +189,11 @@ router.get("/:id", getChainById);
 router.put(
   "/:id",
   authenticate,
-  requireAdmin,
+  requirePermission(PERMISSIONS.CHAINS_WRITE),
   validate(updateChainSchema),
   invalidateCache("chains"),
   updateChain
 );
-router.delete("/:id", authenticate, requireAdmin, invalidateCache("chains"), deleteChain);
+router.delete("/:id", authenticate, requirePermission(PERMISSIONS.CHAINS_WRITE), invalidateCache("chains"), deleteChain);
 
 export default router;

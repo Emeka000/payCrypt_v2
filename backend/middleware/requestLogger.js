@@ -1,5 +1,6 @@
 import { createRequestLogger } from "../utils/logger.js";
 import { CORRELATION_ID_HEADER, REQUEST_ID_HEADER } from "./correlationId.js";
+import { isSensitiveField, sanitizeUrl } from "../utils/redactor.js";
 
 // Fields that must never appear in logs
 const SENSITIVE_HEADERS = new Set([
@@ -60,24 +61,16 @@ function sanitizeHeaders(headers = {}) {
  * Returns a new object — never mutates the original.
  */
 function sanitizeBody(obj, depth = 0) {
-  if (
-    depth > 5 ||
-    obj === null ||
-    typeof obj !== "object" ||
-    Array.isArray(obj)
-  ) {
-    return obj;
-  }
+  if (depth > 5) return "[MAX_DEPTH]";
+  if (obj === null || typeof obj !== "object") return obj;
+  if (Array.isArray(obj)) return obj.map((item) => sanitizeBody(item, depth + 1));
 
   const out = {};
+  // Shared PII/secret key list (utils/redactor.js) on top of the body-only set above.
   for (const [key, value] of Object.entries(obj)) {
-    if (SENSITIVE_BODY_KEYS.has(key)) {
+    if (SENSITIVE_BODY_KEYS.has(key) || isSensitiveField(key)) {
       out[key] = "[REDACTED]";
-    } else if (
-      value !== null &&
-      typeof value === "object" &&
-      !Array.isArray(value)
-    ) {
+    } else if (value !== null && typeof value === "object") {
       out[key] = sanitizeBody(value, depth + 1);
     } else {
       out[key] = value;
@@ -127,9 +120,9 @@ export const requestLogger = (req, res, next) => {
   log.info("REQUEST", {
     event: "request_received",
     method: req.method,
-    url: req.originalUrl,
+    url: sanitizeUrl(req.originalUrl),
     path: req.path,
-    query: req.query,
+    query: sanitizeBody(req.query),
     params: req.params,
     headers: sanitizeHeaders(req.headers),
     body: resolveBodyForLog(req),
@@ -156,7 +149,7 @@ export const requestLogger = (req, res, next) => {
     log[level]("RESPONSE", {
       event: "request_completed",
       method: req.method,
-      url: req.originalUrl,
+      url: sanitizeUrl(req.originalUrl),
       statusCode: res.statusCode,
       durationMs: parseFloat(durationMs.toFixed(3)),
       contentLength: res.getHeader("content-length") ?? null,

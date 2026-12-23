@@ -208,13 +208,17 @@ const isProduction = process.env.NODE_ENV === "production";
     tokenPriceRefresh.start();
     ngnRateRefresh.start();
 
-    activeTimers.push(setInterval(async () => {
+    // Run once at boot too: with a 24h interval alone, a deploy-restart cadence
+    // shorter than a day would mean expired export files are never removed.
+    const runExportCleanupSafely = async () => {
       try {
         await HousekeepingService.runExportCleanup();
       } catch (err) {
         console.error("Export cleanup failed:", err.message);
       }
-    }, TWENTY_FOUR_HOURS));
+    };
+    runExportCleanupSafely();
+    activeTimers.push(setInterval(runExportCleanupSafely, TWENTY_FOUR_HOURS));
 
     activeTimers.push(setInterval(async () => {
       try {

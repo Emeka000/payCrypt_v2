@@ -3,6 +3,7 @@ import 'package:Tagg/app/app.locator.dart';
 import 'package:Tagg/app/app.router.dart';
 import 'package:Tagg/models/user_token_balance.dart';
 import 'package:Tagg/models/chains_models.dart';
+import 'package:Tagg/services/deep_link_service.dart';
 import 'package:Tagg/services/user_service.dart';
 import 'package:Tagg/services/wallet_service.dart';
 import 'package:Tagg/services/chains_service.dart';
@@ -302,6 +303,34 @@ class WithdrawalViewModel extends BaseViewModel {
   /// Set selected balance for withdrawal
   void setSelectedBalance(UserTokenBalance balance) {
     _selectedBalance = balance;
+    notifyListeners();
+  }
+
+  /// Pre-fill the send form from a scanned payment QR code. The user still
+  /// reviews and confirms before anything is submitted.
+  void applyPaymentPayload(DeepLinkData data) {
+    selectedWithdrawMethod = 0; // Withdraw to Tag
+    recipientTagController.text = data.tag ?? '';
+
+    if (data.amount != null) {
+      amountController.text = data.amount!;
+    }
+
+    if (data.token != null) {
+      final match = _tokenBalances.where(
+        (balance) => balance.tokenSymbol.toUpperCase() == data.token,
+      );
+      if (match.isNotEmpty) {
+        setSelectedBalance(match.first);
+      } else {
+        _snackbarService.showSnackbar(
+          message: 'You do not hold ${data.token} in this account.',
+          duration: const Duration(seconds: 3),
+        );
+      }
+    }
+
+    _calculateFees();
     notifyListeners();
   }
 

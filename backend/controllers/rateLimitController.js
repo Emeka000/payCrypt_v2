@@ -1,6 +1,13 @@
 import RateLimitService from "../services/RateLimitService.js";
 import User from "../models/User.js";
 import ApiKey from "../models/ApiKey.js";
+import AuditLog from "../models/AuditLog.js";
+import {
+  listWhitelistEntries,
+  isValidWhitelistIp,
+  addRuntimeWhitelistEntry,
+  removeRuntimeWhitelistEntry,
+} from "../services/IpWhitelistService.js";
 
 /**
  * Get rate limit settings (tier limits)
@@ -144,7 +151,98 @@ export const updateApiKeyRateLimit = async (req, res) => {
     res.status(500).json({ error: "Failed to update API key rate limit" });
   }
 };
-import AuditLog from "../models/AuditLog.js";
+
+/**
+ * List IP whitelist entries (env baseline + runtime-managed)
+ * GET /admin/rate-limits/ip-whitelist
+ */
+export const getIpWhitelist = async (req, res) => {
+  try {
+    const data = await listWhitelistEntries();
+    res.status(200).json({ data });
+  } catch (error) {
+    console.error("Get IP whitelist error:", error);
+    res.status(500).json({ error: "Failed to retrieve IP whitelist" });
+  }
+};
+
+/**
+ * Add a runtime IP whitelist entry
+ * POST /admin/rate-limits/ip-whitelist
+ * Body: { ip: string }
+ */
+export const addIpWhitelistEntry = async (req, res) => {
+  try {
+    const { ip } = req.body;
+
+    if (!isValidWhitelistIp(ip)) {
+      return res.status(400).json({ error: "ip must be a valid IPv4 or IPv6 address" });
+    }
+
+    const result = await addRuntimeWhitelistEntry(ip);
+    if (!result.ok) {
+      return res.status(409).json({
+        error: "IP is configured via IP_WHITELIST env var and can only be changed by redeploying",
+      });
+    }
+
+    await AuditLog.create({
+      userId: req.user?.id || null,
+      action: "ip_whitelist_added",
+      resource: "rate_limit_ip_whitelist",
+      resourceId: ip,
+      endpoint: req.originalUrl,
+      method: req.method,
+      ipAddress: req.ip,
+      details: { ip },
+    });
+
+    res.status(201).json({ data: { ip }, message: `IP ${ip} added to rate limit whitelist` });
+  } catch (error) {
+    console.error("Add IP whitelist entry error:", error);
+    res.status(500).json({ error: "Failed to add IP whitelist entry" });
+  }
+};
+
+/**
+ * Remove a runtime IP whitelist entry
+ * DELETE /admin/rate-limits/ip-whitelist/:ip
+ */
+export const removeIpWhitelistEntry = async (req, res) => {
+  try {
+    const { ip } = req.params;
+
+    if (!isValidWhitelistIp(ip)) {
+      return res.status(400).json({ error: "ip must be a valid IPv4 or IPv6 address" });
+    }
+
+    const result = await removeRuntimeWhitelistEntry(ip);
+    if (!result.ok) {
+      if (result.reason === "env_managed") {
+        return res.status(409).json({
+          error: "IP is configured via IP_WHITELIST env var and can only be removed by redeploying",
+        });
+      }
+      return res.status(404).json({ error: "IP not found in runtime whitelist" });
+    }
+
+    await AuditLog.create({
+      userId: req.user?.id || null,
+      action: "ip_whitelist_removed",
+      resource: "rate_limit_ip_whitelist",
+      resourceId: ip,
+      endpoint: req.originalUrl,
+      method: req.method,
+      ipAddress: req.ip,
+      details: { ip },
+    });
+
+    res.status(200).json({ message: `IP ${ip} removed from rate limit whitelist` });
+  } catch (error) {
+    console.error("Remove IP whitelist entry error:", error);
+    res.status(500).json({ error: "Failed to remove IP whitelist entry" });
+  }
+};
 
 /**
  * Get top rate limit violators

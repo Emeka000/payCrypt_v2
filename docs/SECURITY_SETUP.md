@@ -133,6 +133,26 @@ curl -X DELETE http://localhost:3000/api/api-keys/KEY_ID \
   -H "Authorization: Bearer YOUR_JWT_TOKEN"
 ```
 
+## 6A. Admin Role Permission Matrix
+
+Roles: `user`, `admin`, `super_admin`. The matrix is defined in `backend/middleware/permissions.js` (`ROLE_PERMISSIONS`).
+
+| Permission | Constant | `user` | `admin` | `super_admin` | Enforced by |
+|------------|----------|:-----:|:-------:|:-------------:|-------------|
+| `admin:access` | `ADMIN_ACCESS` | ❌ | ✅ | ✅ | `requireAdmin` (admin panel: KYC review, disputes, balances, webhook DLQ, analytics, circuit breaker, backups, indexer status) |
+| `chains:write` | `CHAINS_WRITE` | ❌ | ❌ | ✅ | `requirePermission` on `POST/PUT/DELETE /api/chains` |
+| `tokens:write` | `TOKENS_WRITE` | ❌ | ❌ | ✅ | `requirePermission` on `POST/PUT/DELETE /api/tokens` |
+| `indexer:reset` | `INDEXER_RESET` | ❌ | ❌ | ✅ | `requirePermission` on `POST /api/admin/indexer/reset/:chain` |
+| `fees:manage` | `FEES_MANAGE` | ❌ | ❌ | ✅ | Reserved: no fee-rate mutation endpoint exists yet |
+| `contracts:upgrade` | `CONTRACTS_UPGRADE` | ❌ | ❌ | ✅ | Reserved: no contract-upgrade endpoint exists yet |
+| `admins:manage` | `ADMINS_MANAGE` | ❌ | ❌ | ✅ | Reserved: no role-assignment endpoint exists yet |
+
+Rules:
+- Every admin endpoint must use `authenticate` plus `requireAdmin` or `requirePermission(...)`. No admin route may be unauthenticated.
+- Any new destructive or configuration-changing endpoint must use `requirePermission(...)` with a `super_admin`-only permission, not `requireAdmin`.
+- Only `super_admin` may grant roles. Admins must never be able to change `users.role`.
+- Failed checks return `403` (`Admin access required` / `Insufficient permissions`).
+
 ## 7. Files Created
 
 ```
@@ -141,6 +161,7 @@ backend/
     └─ rateLimiting.js              (Rate limiting configuration)
   middleware/
     ├─ apiKeyAuth.js                (API key authentication)
+    ├─ permissions.js               (Admin role permission matrix & requirePermission)
     └─ validation.js                (Enhanced validation & sanitization)
   migrations/
     └─ 20260123000000_create_api_keys_table.js

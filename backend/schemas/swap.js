@@ -36,7 +36,7 @@ const chainIdentifier = Joi.alternatives().try(
  * POST /api/v1/swap
  *
  * Quote request:
- *   { fromToken, toToken, amount, chainId, slippageBps? }
+ *   { fromToken, toToken, amount, chainId, maxSlippageBps? }
  *
  * Confirm request:
  *   { action: "confirm", quoteId }
@@ -78,6 +78,11 @@ export const swapRequestSchema = Joi.object({
     is: "quote",
     then: Joi.required(),
     otherwise: Joi.optional(),
+  }),
+
+  maxSlippageBps: Joi.number().integer().min(0).max(5000).optional().messages({
+    "number.min": "maxSlippageBps cannot be negative",
+    "number.max": "maxSlippageBps cannot exceed 5000 (50%)",
   }),
 
   slippageBps: Joi.number().integer().min(0).max(5000).optional().messages({

@@ -6,6 +6,7 @@ import Transaction from "../models/Transaction.js";
 import { getEvmProvider } from "../contracts/index.js";
 import { ethers } from "ethers";
 import attachRedisErrorAlert from "../utils/bullmqAlerts.js";
+import { processContractLogWithDeadLetter } from "../services/indexerDeadLetter.js";
 
 const TRANSFER_EVENT_SIGNATURE = ethers.id("Transfer(address,address,uint256)");
 const TAG_PAYMENT_EVENT_SIGNATURE = ethers.id("TagPayment(string,string,uint256,address)");
@@ -52,56 +53,26 @@ export const contractIndexerWorker = redisConnection
           const logs = await provider.getLogs(eventFilter);
           console.log(`Found ${logs.length} events on ${chain}`);
 
-          const transactionsToUpsert = [];
-
+          let deadLettered = 0;
           for (const log of logs) {
-            try {
-              if (log.topics[0] === TRANSFER_EVENT_SIGNATURE) {
-                const parsed = ethers.AbiCoder.defaultAbiCoder().decode(
-                  ["address", "address", "uint256"],
-                  log.data
-                );
-
-                const txHash = log.transactionHash;
-                const amount = parsed[2];
-
-                const existing = await db("transactions")
-                  .where({ tx_hash: txHash })
-                  .first();
-
-                if (!existing) {
-                  transactionsToUpsert.push({
-                    tx_hash: txHash,
-                    status: "completed",
-                    type: "transfer",
-                    amount: ethers.formatUnits(amount, 18),
-                    chain_id: chain,
-                    created_at: db.fn.now(),
-                    updated_at: db.fn.now(),
-                  });
-                }
-              }
-            } catch (error) {
-              console.warn(`Failed to parse event from ${log.transactionHash}:`, error.message);
+            const outcome = await processContractLogWithDeadLetter(chain, log);
+            if (outcome === "dead_lettered") {
+              deadLettered++;
             }
           }
 
-          if (transactionsToUpsert.length > 0) {
-            for (const tx of transactionsToUpsert) {
-              await db("transactions")
-                .insert(tx)
-                .onConflict("tx_hash")
-                .merge()
-                .catch(err => {
-                  console.warn(`Failed to upsert transaction ${tx.tx_hash}:`, err.message);
-                });
-            }
-            console.log(`✅ Upserted ${transactionsToUpsert.length} transactions for ${chain}`);
+          if (deadLettered > 0) {
+            console.warn(`⚠️ ${deadLettered} indexer events dead-lettered on ${chain}`);
           }
 
           await redis.set(lastIndexedBlockKey, toBlock.toString());
 
-          return { chain, blocksScanned: toBlock - fromBlock, transactionsFound: logs.length };
+          return {
+            chain,
+            blocksScanned: toBlock - fromBlock,
+            transactionsFound: logs.length,
+            deadLettered,
+          };
         } catch (error) {
           console.error(`❌ Indexer failed for ${chain}:`, error.message);
           throw error;

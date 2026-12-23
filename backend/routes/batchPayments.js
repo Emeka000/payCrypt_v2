@@ -28,6 +28,14 @@ const router = express.Router();
  *     tags: [Batch Payments]
  *     security:
  *       - bearerAuth: []
+ *     parameters:
+ *       - in: header
+ *         name: X-Idempotency-Key
+ *         required: true
+ *         schema:
+ *           type: string
+ *           maxLength: 255
+ *         description: Reuse the same key to replay a batch response without submitting payments again.
  *     requestBody:
  *       required: true
  *       content:
@@ -99,6 +107,8 @@ const router = express.Router();
  *                       example: 3
  *       400:
  *         description: Validation error
+ *       207:
+ *         description: Best-effort batch completed with per-item failures
  *       401:
  *         description: Unauthorized
  *       429:

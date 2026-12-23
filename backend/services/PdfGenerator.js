@@ -46,7 +46,7 @@ export async function generatePdf(transactions, metadata, outputPath) {
 
   const pageHeight = 700;
   transactions.forEach((tx) => {
-    if (y > pageHeight) {
+    if (doc.y > pageHeight) {
       doc.addPage();
       y = 50;
     }
