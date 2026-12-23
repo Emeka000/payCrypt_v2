@@ -62,12 +62,12 @@ describe('Tag Routes Authentication', () => {
     });
   });
 
-  describe('PUT /:tag/transfer', () => {
+  describe('POST /:tag/transfer', () => {
     it('should return 401 Unauthorized if no token provided', async () => {
       const response = await request(app)
-        .put('/api/tags/myuser/transfer')
+        .post('/api/tags/myuser/transfer')
         .send({
-          newStellarAddress: 'GBRPYHIL2CI2IXDUW2YNAE3TYMHJJ3YXLR5RQPJ2XHZKXHIQF7Z4LLX'
+          recipientTag: 'janelagos'
         });
 
       expect(response.status).toBe(401);
@@ -76,10 +76,10 @@ describe('Tag Routes Authentication', () => {
 
     it('should transfer tag when authenticated', async () => {
       const response = await request(app)
-        .put('/api/tags/myuser/transfer')
+        .post('/api/tags/myuser/transfer')
         .set('Authorization', 'Bearer valid-token')
         .send({
-          newStellarAddress: 'GBRPYHIL2CI2IXDUW2YNAE3TYMHJJ3YXLR5RQPJ2XHZKXHIQF7Z4LLX'
+          recipientTag: 'janelagos'
         });
 
       expect(response.status).toBe(200);

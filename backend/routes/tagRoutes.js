@@ -181,9 +181,9 @@ router.get('/:tag', TagController.resolve);
 /**
  * @swagger
  * /api/tags/{tag}/transfer:
- *   put:
+ *   post:
  *     summary: Transfer a tag to another user
- *     description: Transfer ownership of a @tag to a different user. Requires authentication as the current tag owner.
+ *     description: Transfer ownership of a @tag to another registered user. Requires authentication as the current tag owner. Emits a `tag.transferred` webhook event to both the sender and the recipient.
  *     tags: [Tags]
  *     security:
  *       - bearerAuth: []
@@ -200,21 +200,24 @@ router.get('/:tag', TagController.resolve);
  *           schema:
  *             type: object
  *             required:
- *               - newOwnerId
+ *               - recipientTag
  *             properties:
- *               newOwnerId:
+ *               recipientTag:
  *                 type: string
- *                 example: "user_uuid_456"
+ *                 pattern: "^[a-zA-Z0-9_]{3,20}$"
+ *                 example: "jane_lagos"
  *     responses:
  *       200:
  *         description: Tag transferred successfully
+ *       400:
+ *         description: Invalid input or transfer to yourself
  *       403:
  *         description: Not the current tag owner
  *       404:
- *         description: Tag not found
+ *         description: Tag or recipient not found
  *       401:
  *         description: Unauthorized
  */
-router.put('/:tag/transfer', authenticate, TagController.transfer);
+router.post('/:tag/transfer', authenticate, TagController.transfer);
 
 export default router;

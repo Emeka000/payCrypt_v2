@@ -7,6 +7,34 @@ import { useEffect, useState } from "react";
 export default function SettingsPage() {
   const [user, setUser] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [recipientTag, setRecipientTag] = useState("");
+  const [transferring, setTransferring] = useState(false);
+  const [transferMessage, setTransferMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
+
+  const handleTransferTag = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const recipient = recipientTag.trim().replace(/^@/, "");
+    if (!recipient) {
+      setTransferMessage({ type: "error", text: "Enter the recipient's tag" });
+      return;
+    }
+    if (!window.confirm(`Transfer @${user.tag} to @${recipient}? You will lose this tag.`)) {
+      return;
+    }
+
+    setTransferring(true);
+    setTransferMessage(null);
+    try {
+      await apiClient.transferTag(user.tag, recipient);
+      setTransferMessage({ type: "success", text: `@${user.tag} was transferred to @${recipient}` });
+      setRecipientTag("");
+    } catch (error: any) {
+      const message = error?.response?.data?.message || "Failed to transfer tag";
+      setTransferMessage({ type: "error", text: message });
+    } finally {
+      setTransferring(false);
+    }
+  };
 
   useEffect(() => {
     const fetchUser = async () => {
@@ -50,6 +78,43 @@ export default function SettingsPage() {
                   </span>
                 </div>
               </div>
+            </div>
+
+            {/* Transfer Tag Section */}
+            <div className="bg-white p-6 rounded-lg shadow-md mb-6">
+              <h2 className="text-lg font-semibold mb-4">Transfer Tag</h2>
+              <form onSubmit={handleTransferTag} className="space-y-4">
+                <div>
+                  <label htmlFor="recipient-tag" className="block text-sm font-medium text-gray-600">
+                    Recipient tag
+                  </label>
+                  <input
+                    id="recipient-tag"
+                    type="text"
+                    value={recipientTag}
+                    onChange={(e) => setRecipientTag(e.target.value)}
+                    placeholder="@jane_lagos"
+                    className="mt-1 w-full px-3 py-2 border border-gray-300 rounded-lg"
+                    disabled={transferring}
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={transferring}
+                  className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 disabled:opacity-50"
+                >
+                  {transferring ? "Transferring..." : "Transfer Tag"}
+                </button>
+                {transferMessage && (
+                  <p
+                    className={
+                      transferMessage.type === "success" ? "text-green-700" : "text-red-600"
+                    }
+                  >
+                    {transferMessage.text}
+                  </p>
+                )}
+              </form>
             </div>
 
             {/* Security Section */}

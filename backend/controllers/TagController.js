@@ -1,4 +1,5 @@
 import TagService from '../services/TagService.js';
+import WebhookService, { WEBHOOK_EVENTS } from '../services/WebhookService.js';
 import Joi from 'joi';
 
 const tagSchema = Joi.object({
@@ -85,23 +86,51 @@ class TagController {
     async transfer(req, res) {
         try {
             const { tag } = req.params;
-            const { newStellarAddress } = req.body;
-
-            if (!newStellarAddress || newStellarAddress.length !== 56) {
-                return res.status(400).json({ status: 'error', message: 'Invalid new stellar address' });
-            }
+            const { recipientTag } = req.body || {};
 
             const cleanTag = tag.startsWith('@') ? tag.slice(1) : tag;
+            if (!/^[a-zA-Z0-9_]{3,20}$/.test(cleanTag)) {
+                return res.status(400).json({
+                    status: 'error',
+                    message: 'Tag must be alphanumeric with underscores, 3-20 characters long'
+                });
+            }
 
-            const result = await TagService.transferTag(cleanTag, newStellarAddress);
+            const cleanRecipient = typeof recipientTag === 'string' && recipientTag.startsWith('@')
+                ? recipientTag.slice(1)
+                : recipientTag;
+            if (typeof cleanRecipient !== 'string' || !/^[a-zA-Z0-9_]{3,20}$/.test(cleanRecipient)) {
+                return res.status(400).json({ status: 'error', message: 'Invalid recipient tag' });
+            }
+
+            const result = await TagService.transferTag(cleanTag, req.user.id, cleanRecipient);
+
+            const transferredAt = new Date().toISOString();
+            const eventData = {
+                tag: result.tag,
+                fromUserId: result.fromUserId,
+                toUserId: result.toUserId,
+                transferredAt
+            };
+            // Webhook failures must not turn a committed transfer into a 500
+            for (const userId of [result.fromUserId, result.toUserId]) {
+                WebhookService.dispatch(WEBHOOK_EVENTS.TAG_TRANSFERRED, eventData, userId)
+                    .catch((err) => console.error('Tag Transfer Webhook Error:', err));
+            }
 
             res.status(200).json({
                 status: 'success',
-                data: result
+                data: { tag: result.tag, transferredAt }
             });
         } catch (error) {
-            if (error.message === 'Tag not found') {
-                return res.status(404).json({ status: 'error', message: error.message });
+            const statusByMessage = {
+                'Tag not found': 404,
+                'Recipient not found': 404,
+                'Not the tag owner': 403,
+                'Cannot transfer tag to yourself': 400
+            };
+            if (statusByMessage[error.message]) {
+                return res.status(statusByMessage[error.message]).json({ status: 'error', message: error.message });
             }
             console.error('Transfer Tag Error:', error);
             res.status(500).json({ status: 'error', message: 'Internal server error' });
