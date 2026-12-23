@@ -27,6 +27,10 @@ class ReferralService {
       return false;
     }
 
+    if (user.referred_by === userId) {
+      throw new Error("Self-referral is not allowed");
+    }
+
     const existing = await db("referral_completions")
       .where({ referred_user_id: userId })
       .first();
